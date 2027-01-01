@@ -9,6 +9,7 @@ import {
   degToCompassZh,
   buildGoogleMapsUrl
 } from './weather.js';
+import { SiteIncidentMap, FLOW_TYPES } from './site-map.js';
 
 const THEME_STORAGE_KEY = 'hazmat_theme_v2';
 const UNLOCK_STORAGE_KEY = 'hazmat_team_unlocked_v3';
@@ -47,6 +48,11 @@ let currentFactoryForModal = null;
 // 暫存最近一次即時氣象
 let latestLiveWeather = { windDirDeg: 45, windSpeed: 3.0 };
 
+// 互動式現場佈置圖狀態
+let smFactoryIdx = 0;
+let siteMap = null;
+let smEditingContext = null; // { mode: 'new'|'edit', kind, id?, lat?, lng?, data? }
+
 const zones = [...new Set(FACTORIES_DATA.map((f) => f.zone))];
 
 function buildGoogleMapsEmbedUrl(query, mapType = 'm', zoom = 16) {
@@ -71,6 +77,7 @@ function init() {
 
   populateFactoryZoneSelect();
   populateErgSelects();
+  populateSiteMapFactorySelect();
   renderInstrumentPills();
   renderInstrumentChemicals();
   renderFactories();
@@ -212,6 +219,9 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-panel').forEach((panel) => {
     panel.classList.toggle('is-active', panel.id === `panel-${tab}`);
   });
+  if (tab === 'sitemaps') {
+    ensureSiteMapReady();
+  }
 }
 
 function populateFactoryZoneSelect() {
@@ -390,6 +400,7 @@ function openFactoryModal(factory) {
         ${cleanPhone ? `<a href="tel:${cleanPhone}" class="btn btn-primary btn-sm">📞 一鍵撥號</a>` : ''}
         <a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-maps btn-sm">📍 開啟 Google 地圖導航</a>
         <button type="button" class="btn btn-sm" id="btnSendToErg">🌬️ 帶入 ERG 擴散模擬</button>
+        <button type="button" class="btn btn-sm" id="btnSendToSiteMap">🗺️ 開啟現場佈置圖</button>
       </div>
     </div>
 
@@ -435,6 +446,19 @@ function openFactoryModal(factory) {
     renderErgSimulation();
     switchTab('erg');
     showToast(`已帶入「${factory.name}」（${factory.chemicals.length} 項毒化物）`);
+  });
+
+  document.getElementById('btnSendToSiteMap').addEventListener('click', () => {
+    document.getElementById('factoryModal').classList.remove('is-open');
+    smFactoryIdx = fIdx;
+    document.getElementById('smFactorySelect').value = String(fIdx);
+    switchTab('sitemaps');
+    if (siteMap) {
+      siteMap.setFactory(factory);
+      updateSiteMapHeader(factory);
+      renderSiteMapPanel();
+    }
+    showToast(`已開啟「${factory.name}」現場佈置圖`);
   });
 
   document.getElementById('factoryModal').classList.add('is-open');
@@ -1001,7 +1025,7 @@ function bindEvents() {
     }
   });
 
-  // 通行密碼鎖
+  // 密碼鎖
   document.getElementById('btnLockApp').addEventListener('click', () => {
     localStorage.removeItem(UNLOCK_STORAGE_KEY);
     document.getElementById('unlockInput').value = '';
@@ -1021,6 +1045,322 @@ function bindEvents() {
   document.getElementById('btnUnlock').addEventListener('click', tryUnlock);
   document.getElementById('unlockInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') tryUnlock();
+  });
+
+  bindSiteMapEvents();
+}
+
+// ===== 分頁 5：互動式現場佈置圖與指揮官簡報 =====
+function populateSiteMapFactorySelect() {
+  const sel = document.getElementById('smFactorySelect');
+  sel.innerHTML = FACTORIES_DATA.map((f, i) =>
+    `<option value="${i}">${escapeHtml(f.zone)}｜${escapeHtml(f.name)}</option>`
+  ).join('');
+}
+
+function ensureSiteMapReady() {
+  const factory = FACTORIES_DATA[smFactoryIdx] || FACTORIES_DATA[0];
+  if (!siteMap) {
+    siteMap = new SiteIncidentMap(document.getElementById('smMapContainer'), {
+      onMapPlace: (kind, lat, lng) => openSmItemModal({ mode: 'new', kind, lat, lng }),
+      onItemClick: (kind, item) => openSmItemModal({ mode: 'edit', kind, id: item.id, data: item }),
+      onFlowDraftChange: (count) => {
+        const el = document.getElementById('smFlowCount');
+        if (el) el.textContent = count > 0 ? `已點選 ${count} 個路徑點（繼續點擊或按「完成流向」）` : '請在地圖上依序點擊廢水流動路徑（至少 2 點）';
+      },
+      onLayoutChange: () => renderSiteMapPanel()
+    });
+    siteMap.setFactory(factory);
+  }
+  updateSiteMapHeader(factory);
+  renderSiteMapPanel();
+  siteMap.invalidateSize();
+}
+
+function updateSiteMapHeader(factory) {
+  if (!factory) return;
+  document.getElementById('smMapTitle').textContent = `🛰️ ${factory.name}`;
+  document.getElementById('btnSmOpenMaps').href = buildGoogleMapsUrl(factory);
+}
+
+function setSmTool(tool) {
+  if (!siteMap) return;
+  siteMap.setToolMode(tool);
+  document.querySelectorAll('[data-sm-tool]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.smTool === tool);
+  });
+  document.getElementById('smFlowBar').classList.toggle('hidden', tool !== 'flow');
+  const labels = {
+    select: '檢視／點標記編輯',
+    incident: '點擊地圖放置事故點',
+    personnel: '點擊地圖放置人員佈置',
+    detector: '點擊地圖放置偵測點位',
+    flow: '連續點擊繪製廢水流向'
+  };
+  const baseText = siteMap.currentBase === 'satellite' ? '衛星影像' : '街道圖';
+  document.getElementById('smModeBadge').textContent = `${baseText} · ${labels[tool] || ''}`;
+}
+
+function renderSiteMapPanel() {
+  if (!siteMap) return;
+  const layout = siteMap.getCurrentLayout();
+  const doneCount = layout.checklist.filter((c) => c.done).length;
+  document.getElementById('smProgressBadge').textContent = `${doneCount} / ${layout.checklist.length}`;
+
+  const clEl = document.getElementById('smChecklist');
+  clEl.innerHTML = layout.checklist.map((item) => `
+    <label class="sm-check-item ${item.done ? 'is-done' : ''}">
+      <input type="checkbox" ${item.done ? 'checked' : ''} data-sm-check="${item.id}" />
+      <span>${escapeHtml(item.label)}</span>
+    </label>
+  `).join('');
+  clEl.querySelectorAll('[data-sm-check]').forEach((cb) => {
+    cb.addEventListener('change', () => {
+      siteMap.toggleChecklist(cb.dataset.smCheck);
+      renderSiteMapPanel();
+    });
+  });
+
+  const totalPeople = layout.personnel.reduce((sum, p) => sum + (Number(p.count) || 1), 0);
+  const sumEl = document.getElementById('smSummaryBody');
+  sumEl.innerHTML = `
+    <div class="sm-sum-group">
+      <h4>🚨 事故點（${layout.incidents.length} 處）</h4>
+      ${layout.incidents.length === 0 ? '<div style="color:var(--text-muted);font-size:12px;">尚未標記事故點</div>' :
+        layout.incidents.map((i) => `<div class="sm-sum-row"><span><strong>${escapeHtml(i.title)}</strong><div style="font-size:11px;color:var(--text-muted);">${escapeHtml(i.note || '')}</div></span><span class="badge badge-danger">${escapeHtml(i.status)}</span></div>`).join('')}
+    </div>
+    <div class="sm-sum-group">
+      <h4>👤 人員佈置（${layout.personnel.length} 組 / ${totalPeople} 人）</h4>
+      ${layout.personnel.length === 0 ? '<div style="color:var(--text-muted);font-size:12px;">尚未標記人員</div>' :
+        layout.personnel.map((p) => `<div class="sm-sum-row"><span><strong>${escapeHtml(p.name)}</strong> (${escapeHtml(p.role || '')})</span><span class="tag">${escapeHtml(p.count || 1)}人 · ${escapeHtml(p.ppe)}</span></div>`).join('')}
+    </div>
+    <div class="sm-sum-group">
+      <h4>📡 儀器偵測點位（${layout.detectors.length} 點）</h4>
+      ${layout.detectors.length === 0 ? '<div style="color:var(--text-muted);font-size:12px;">尚未標記偵測點</div>' :
+        layout.detectors.map((d) => {
+          const cls = d.status === 'danger' ? 'badge-danger' : d.status === 'warning' ? 'badge-warn' : 'badge-green';
+          return `<div class="sm-sum-row"><span><strong>${escapeHtml(d.label)}</strong><div style="font-size:11px;color:var(--text-muted);">${escapeHtml(d.instrument)} · ${escapeHtml(d.updatedAt || '')}</div></span><span class="badge ${cls}">${escapeHtml(d.value)} ${escapeHtml(d.unit)}</span></div>`;
+        }).join('')}
+    </div>
+    <div class="sm-sum-group">
+      <h4>💧 廢水／洩漏流向（${layout.flows.length} 條）</h4>
+      ${layout.flows.length === 0 ? '<div style="color:var(--text-muted);font-size:12px;">尚未繪製流向</div>' :
+        layout.flows.map((f) => `<div class="sm-sum-row"><span>${escapeHtml(f.label)}</span><span class="tag">${escapeHtml(FLOW_TYPES[f.type]?.label || '')}</span></div>`).join('')}
+    </div>
+  `;
+}
+
+function openSmItemModal(ctx) {
+  smEditingContext = ctx;
+  const modal = document.getElementById('smItemModal');
+  const titleEl = document.getElementById('smItemModalTitle');
+  const bodyEl = document.getElementById('smItemModalBody');
+  const delBtn = document.getElementById('btnSmDeleteItem');
+  const d = ctx.data || {};
+  delBtn.classList.toggle('hidden', ctx.mode !== 'edit');
+
+  if (ctx.kind === 'incident') {
+    titleEl.textContent = ctx.mode === 'edit' ? '編輯事故點狀況' : '🚨 新增事故點';
+    bodyEl.innerHTML = `
+      <div class="form-stack">
+        <label class="field-label">事故名稱／物質<input id="smFieldTitle" class="search-input" value="${escapeHtml(d.title || '化學品洩漏點')}" /></label>
+        <label class="field-label">目前狀態
+          <select id="smFieldStatus" class="filter-select">
+            ${['搶救中', '圍堵中', '已控制', '警戒觀察'].map((s) => `<option value="${s}" ${d.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+          </select>
+        </label>
+        <label class="field-label">現場狀況說明<input id="smFieldNote" class="search-input" value="${escapeHtml(d.note || '')}" placeholder="如：儲槽法蘭滴漏，已噴水霧抑霧" /></label>
+      </div>
+    `;
+  } else if (ctx.kind === 'personnel') {
+    titleEl.textContent = ctx.mode === 'edit' ? '編輯人員佈置' : '👤 新增人員佈置';
+    bodyEl.innerHTML = `
+      <div class="form-stack">
+        <label class="field-label">組別／人員名稱<input id="smFieldName" class="search-input" value="${escapeHtml(d.name || '偵測組 A')}" /></label>
+        <div class="kv-grid">
+          <label class="field-label">任務角色<input id="smFieldRole" class="search-input" value="${escapeHtml(d.role || '儀器偵測')}" /></label>
+          <label class="field-label">人數<input id="smFieldCount" type="number" min="1" class="search-input" value="${escapeHtml(d.count || 2)}" /></label>
+        </div>
+        <label class="field-label">防護等級 (PPE)
+          <select id="smFieldPpe" class="filter-select">
+            ${['A級', 'B級', 'C級', 'D級/常服'].map((s) => `<option value="${s}" ${d.ppe === s ? 'selected' : ''}>${s}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+    `;
+  } else if (ctx.kind === 'detector') {
+    titleEl.textContent = ctx.mode === 'edit' ? '更新偵測讀值' : '📡 新增儀器偵測點位';
+    bodyEl.innerHTML = `
+      <div class="form-stack">
+        <label class="field-label">點位名稱<input id="smFieldLabel" class="search-input" value="${escapeHtml(d.label || '下風處偵測點')}" /></label>
+        <div class="kv-grid">
+          <label class="field-label">使用儀器<input id="smFieldInstrument" class="search-input" value="${escapeHtml(d.instrument || 'PID / 氣相FTIR')}" /></label>
+          <label class="field-label">狀態判定
+            <select id="smFieldDetStatus" class="filter-select">
+              <option value="normal" ${d.status === 'normal' ? 'selected' : ''}>🟢 正常</option>
+              <option value="warning" ${d.status === 'warning' ? 'selected' : ''}>🟠 注意</option>
+              <option value="danger" ${d.status === 'danger' ? 'selected' : ''}>🔴 超標／危險</option>
+            </select>
+          </label>
+        </div>
+        <div class="kv-grid">
+          <label class="field-label">即時讀值<input id="smFieldValue" class="search-input" value="${escapeHtml(d.value ?? '0.0')}" /></label>
+          <label class="field-label">單位<input id="smFieldUnit" class="search-input" value="${escapeHtml(d.unit || 'ppm')}" /></label>
+        </div>
+      </div>
+    `;
+  } else if (ctx.kind === 'flow') {
+    titleEl.textContent = '編輯／刪除廢水流向';
+    bodyEl.innerHTML = `
+      <div class="form-stack">
+        <label class="field-label">流向說明<input id="smFieldFlowLabel" class="search-input" value="${escapeHtml(d.label || '廢水流向')}" /></label>
+        <label class="field-label">流向類別
+          <select id="smFieldFlowType" class="filter-select">
+            ${Object.entries(FLOW_TYPES).map(([k, v]) => `<option value="${k}" ${d.type === k ? 'selected' : ''}>${v.label}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+    `;
+  }
+  modal.classList.add('is-open');
+}
+
+function bindSiteMapEvents() {
+  document.getElementById('smFactorySelect').addEventListener('change', (e) => {
+    smFactoryIdx = Number(e.target.value);
+    const factory = FACTORIES_DATA[smFactoryIdx];
+    if (siteMap && factory) {
+      siteMap.setFactory(factory);
+      updateSiteMapHeader(factory);
+      renderSiteMapPanel();
+    }
+  });
+
+  document.getElementById('btnSmBaseToggle').addEventListener('click', (e) => {
+    if (!siteMap) return;
+    const next = siteMap.currentBase === 'satellite' ? 'street' : 'satellite';
+    siteMap.setBaseLayer(next);
+    e.target.textContent = next === 'satellite' ? '🗺️ 街道圖' : '🛰️ 衛星圖';
+    setSmTool(siteMap.toolMode);
+  });
+
+  document.getElementById('btnSmBriefing').addEventListener('click', (e) => {
+    const panel = document.getElementById('panel-sitemaps');
+    const isBrief = panel.classList.toggle('briefing-mode');
+    e.target.textContent = isBrief ? '✏️ 返回編輯模式' : '📺 指揮官簡報模式';
+    if (siteMap) {
+      setSmTool('select');
+      siteMap.invalidateSize();
+    }
+  });
+
+  document.getElementById('btnSmCopyReport').addEventListener('click', async () => {
+    if (!siteMap) return;
+    const text = siteMap.buildBriefingText();
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast('已複製指揮官簡報文字，可直接貼至 LINE');
+    } catch {
+      prompt('請複製以下簡報摘要：', text);
+    }
+  });
+
+  document.querySelectorAll('[data-sm-tool]').forEach((btn) => {
+    btn.addEventListener('click', () => setSmTool(btn.dataset.smTool));
+  });
+
+  document.getElementById('smFlowTypeSelect').addEventListener('change', (e) => {
+    if (siteMap) siteMap.setFlowDraftType(e.target.value);
+  });
+
+  document.getElementById('btnSmFinishFlow').addEventListener('click', () => {
+    if (!siteMap) return;
+    if (siteMap.flowDraftPoints.length < 2) {
+      showToast('請至少在地圖上點選 2 個點');
+      return;
+    }
+    const type = document.getElementById('smFlowTypeSelect').value;
+    const label = prompt('請輸入廢水／洩漏流向說明（例如：往南側雨水溝截流）：', FLOW_TYPES[type]?.label || '廢水流向');
+    if (label === null) return;
+    siteMap.finishFlowDraft(label.trim() || FLOW_TYPES[type]?.label, type);
+    setSmTool('select');
+    renderSiteMapPanel();
+    showToast('已儲存廢水流向箭頭');
+  });
+
+  document.getElementById('btnSmCancelFlow').addEventListener('click', () => setSmTool('select'));
+
+  document.getElementById('btnSmClearLayout').addEventListener('click', () => {
+    if (!siteMap) return;
+    if (!confirm('確定要清除此廠家目前的現場標記與廢水流向嗎？')) return;
+    siteMap.clearCurrentLayout();
+    renderSiteMapPanel();
+    showToast('已清除此廠家佈置標記');
+  });
+
+  const modal = document.getElementById('smItemModal');
+  const closeModal = () => { modal.classList.remove('is-open'); smEditingContext = null; };
+  document.getElementById('btnCloseSmModal').addEventListener('click', closeModal);
+  document.getElementById('btnSmCancelItem').addEventListener('click', closeModal);
+
+  document.getElementById('btnSmDeleteItem').addEventListener('click', () => {
+    if (!siteMap || !smEditingContext || smEditingContext.mode !== 'edit') return;
+    siteMap.deleteItem(smEditingContext.kind, smEditingContext.id);
+    closeModal();
+    showToast('已刪除標記');
+  });
+
+  document.getElementById('btnSmSaveItem').addEventListener('click', () => {
+    if (!siteMap || !smEditingContext) return;
+    const ctx = smEditingContext;
+    const now = new Date();
+    const hm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+    if (ctx.kind === 'incident') {
+      siteMap.upsertItem('incident', {
+        id: ctx.mode === 'edit' ? ctx.id : `inc-${Date.now()}`,
+        lat: ctx.mode === 'edit' ? ctx.data.lat : ctx.lat,
+        lng: ctx.mode === 'edit' ? ctx.data.lng : ctx.lng,
+        title: document.getElementById('smFieldTitle').value.trim() || '事故點',
+        status: document.getElementById('smFieldStatus').value,
+        note: document.getElementById('smFieldNote').value.trim()
+      });
+    } else if (ctx.kind === 'personnel') {
+      siteMap.upsertItem('personnel', {
+        id: ctx.mode === 'edit' ? ctx.id : `ps-${Date.now()}`,
+        lat: ctx.mode === 'edit' ? ctx.data.lat : ctx.lat,
+        lng: ctx.mode === 'edit' ? ctx.data.lng : ctx.lng,
+        name: document.getElementById('smFieldName').value.trim() || '應變組',
+        role: document.getElementById('smFieldRole').value.trim() || '支援',
+        count: Number(document.getElementById('smFieldCount').value) || 1,
+        ppe: document.getElementById('smFieldPpe').value
+      });
+    } else if (ctx.kind === 'detector') {
+      siteMap.upsertItem('detector', {
+        id: ctx.mode === 'edit' ? ctx.id : `dt-${Date.now()}`,
+        lat: ctx.mode === 'edit' ? ctx.data.lat : ctx.lat,
+        lng: ctx.mode === 'edit' ? ctx.data.lng : ctx.lng,
+        label: document.getElementById('smFieldLabel').value.trim() || '偵測點',
+        instrument: document.getElementById('smFieldInstrument').value.trim() || '偵測器',
+        status: document.getElementById('smFieldDetStatus').value,
+        value: document.getElementById('smFieldValue').value.trim() || '0',
+        unit: document.getElementById('smFieldUnit').value.trim() || 'ppm',
+        updatedAt: hm
+      });
+    } else if (ctx.kind === 'flow' && ctx.mode === 'edit') {
+      const lay = siteMap.getCurrentLayout();
+      const target = lay.flows.find((f) => f.id === ctx.id);
+      if (target) {
+        target.label = document.getElementById('smFieldFlowLabel').value.trim() || '廢水流向';
+        target.type = document.getElementById('smFieldFlowType').value;
+        siteMap.saveCurrentLayout();
+        siteMap.render();
+      }
+    }
+
+    closeModal();
+    setSmTool('select');
+    showToast('已儲存現場佈置');
   });
 }
 

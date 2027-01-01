@@ -8,7 +8,9 @@
   <title>技術小組出勤快查 App｜儀器・廠家・物質清單・ERG 擴散模擬</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <link rel="stylesheet" href="./css/styles.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin="" defer></script>
 </head>
 <body>
   <div class="app-shell">
@@ -67,6 +69,7 @@
       <button type="button" class="nav-tab" data-tab="factories">🏭 廠家基本資料</button>
       <button type="button" class="nav-tab" data-tab="substances">📋 物質清單（毒／職／消）</button>
       <button type="button" class="nav-tab" data-tab="erg">🌬️ ERG 擴散模擬與應變</button>
+      <button type="button" class="nav-tab" data-tab="sitemaps">🗺️ 現場佈置（指揮簡報）</button>
     </nav>
 
     <!-- 主內容區 -->
@@ -220,14 +223,75 @@
           </div>
         </div>
       </section>
+
+      <!-- 分頁 5：互動式現場佈置圖與指揮官簡報 -->
+      <section class="tab-panel" id="panel-sitemaps">
+        <div class="toolbar-box" id="smToolbar">
+          <div class="search-row" style="align-items:center;">
+            <select id="smFactorySelect" class="filter-select" aria-label="選擇佈置廠家" style="flex:1; min-width:220px;"></select>
+            <button type="button" class="btn btn-sm" id="btnSmBaseToggle">🗺️ 街道圖</button>
+            <button type="button" class="btn btn-sm" id="btnSmBriefing">📺 指揮官簡報模式</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnSmCopyReport">📋 複製回報摘要</button>
+            <a id="btnSmOpenMaps" href="https://maps.google.com" target="_blank" rel="noopener noreferrer" class="btn btn-maps btn-sm">📍 Google 地圖</a>
+          </div>
+
+          <div class="instrument-pills sm-edit-only" id="smToolRow">
+            <button type="button" class="inst-pill is-active" data-sm-tool="select">👆 檢視／編輯</button>
+            <button type="button" class="inst-pill" data-sm-tool="incident">🚨 放事故點</button>
+            <button type="button" class="inst-pill" data-sm-tool="personnel">👤 放人員佈置</button>
+            <button type="button" class="inst-pill" data-sm-tool="detector">📡 放偵測點位</button>
+            <button type="button" class="inst-pill" data-sm-tool="flow">💧 畫廢水流向</button>
+            <button type="button" class="btn btn-danger btn-sm" id="btnSmClearLayout" style="margin-left:auto;">清除此廠標記</button>
+          </div>
+
+          <div class="sm-flow-bar hidden" id="smFlowBar">
+            <span id="smFlowCount">請在地圖上依序點擊廢水流動路徑（至少 2 點）</span>
+            <select id="smFlowTypeSelect" class="filter-select" style="padding:5px 8px; font-size:12px;">
+              <option value="chem">🟣 含藥／污染廢水</option>
+              <option value="water">💧 一般／消防水</option>
+              <option value="contained">🟢 已截流圍堵段</option>
+            </select>
+            <button type="button" class="btn btn-primary btn-sm" id="btnSmFinishFlow">完成流向</button>
+            <button type="button" class="btn btn-sm" id="btnSmCancelFlow">取消</button>
+          </div>
+        </div>
+
+        <div class="sm-layout" id="smLayout">
+          <div class="erg-card">
+            <div class="plan-card-header">
+              <strong id="smMapTitle">🛰️ 現場真實衛星互動圖</strong>
+              <span class="badge" id="smModeBadge">衛星影像 · 點擊標記</span>
+            </div>
+            <div class="sm-map-container" id="smMapContainer"></div>
+          </div>
+
+          <div class="erg-side-stack">
+            <div class="erg-card">
+              <div class="plan-card-header">
+                <strong>✅ 現場處置進度（指揮官簡報）</strong>
+                <span class="badge" id="smProgressBadge">0 / 6</span>
+              </div>
+              <div class="sm-checklist" id="smChecklist"></div>
+            </div>
+
+            <div class="erg-card">
+              <div class="plan-card-header">
+                <strong>📊 現場佈置與即時偵測摘要</strong>
+              </div>
+              <div class="sm-summary-body" id="smSummaryBody"></div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <!-- 手機版底部導覽 -->
-    <nav class="mobile-nav" aria-label="手機版導覽">
+    <nav class="mobile-nav mobile-nav-5" aria-label="手機版導覽">
       <button type="button" class="mobile-tab is-active" data-tab="instruments"><span>🔬</span><span>儀器</span></button>
       <button type="button" class="mobile-tab" data-tab="factories"><span>🏭</span><span>廠家</span></button>
       <button type="button" class="mobile-tab" data-tab="substances"><span>📋</span><span>清單</span></button>
       <button type="button" class="mobile-tab" data-tab="erg"><span>🌬️</span><span>ERG</span></button>
+      <button type="button" class="mobile-tab" data-tab="sitemaps"><span>🗺️</span><span>佈置</span></button>
     </nav>
   </div>
 
@@ -258,6 +322,24 @@
         <button type="button" class="btn btn-sm" id="btnCloseFactoryModal">✕ 關閉</button>
       </div>
       <div class="modal-body" id="factoryModalBody"></div>
+    </div>
+  </div>
+
+  <!-- 現場佈置標記編輯 Modal -->
+  <div class="modal-backdrop" id="smItemModal">
+    <div class="modal-card" style="max-width:480px;">
+      <div class="modal-header">
+        <strong id="smItemModalTitle">編輯現場標記</strong>
+        <button type="button" class="btn btn-sm" id="btnCloseSmModal">✕</button>
+      </div>
+      <div class="modal-body" id="smItemModalBody"></div>
+      <div class="modal-footer" style="display:flex; justify-content:space-between; gap:8px; padding:12px 18px; border-top:1px solid var(--border);">
+        <button type="button" class="btn btn-danger btn-sm hidden" id="btnSmDeleteItem">刪除</button>
+        <div style="display:flex; gap:8px; margin-left:auto;">
+          <button type="button" class="btn btn-sm" id="btnSmCancelItem">取消</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btnSmSaveItem">儲存</button>
+        </div>
+      </div>
     </div>
   </div>
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hazmat-dispatch-v5';
+const CACHE_NAME = 'hazmat-dispatch-v6';
 const ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const ASSETS = [
   './js/real-data.js',
   './js/extra-data.js',
   './js/weather.js',
+  './js/site-map.js',
   './js/app.js'
 ];
 

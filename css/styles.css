@@ -725,6 +725,54 @@ button, input, select {
   gap: 8px;
 }
 
+.ppe-box {
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.safety-alert-box {
+  padding: 9px 11px;
+  border-left: 3px solid var(--danger);
+  background: rgba(239, 68, 68, 0.12);
+  border-radius: 6px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.erpg-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.erpg-cell {
+  border-radius: 8px;
+  padding: 6px 8px;
+  text-align: center;
+  border: 1px solid var(--border);
+}
+
+.erpg-1 { background: rgba(250, 204, 21, 0.14); border-color: rgba(250, 204, 21, 0.45); }
+.erpg-2 { background: rgba(249, 115, 22, 0.15); border-color: rgba(249, 115, 22, 0.5); }
+.erpg-3 { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.55); }
+
+.erpg-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.erpg-value {
+  font-size: 13.5px;
+  font-weight: 900;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  margin-top: 2px;
+}
+
 /* Modal */
 .modal-backdrop {
   position: fixed;

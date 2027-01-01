@@ -779,6 +779,41 @@ function renderErgSimulation() {
     </ul>
   `;
 
+  // 救災安全建議、防護衣等級與 ERPG 濃度參考渲染
+  const ppeBadge = document.getElementById('ergPpeBadge');
+  if (ppeBadge) {
+    ppeBadge.textContent = `防護 ${erg.ppeLevel || 'B 級'}`;
+    ppeBadge.className = 'badge ' + (
+      String(erg.ppeLevel).includes('A') ? 'badge-danger'
+        : String(erg.ppeLevel).includes('B') ? 'badge-warn' : ''
+    );
+  }
+  const safetyBody = document.getElementById('ergSafetyBody');
+  if (safetyBody) {
+    const erpgHtml = erg.erpg ? `
+      <div class="erpg-grid">
+        <div class="erpg-cell erpg-1"><div class="erpg-label">ERPG-1 (輕微)</div><div class="erpg-value">${escapeHtml(erg.erpg.e1)} ${escapeHtml(erg.erpg.unit)}</div></div>
+        <div class="erpg-cell erpg-2"><div class="erpg-label">ERPG-2 (保護)</div><div class="erpg-value">${escapeHtml(erg.erpg.e2)} ${escapeHtml(erg.erpg.unit)}</div></div>
+        <div class="erpg-cell erpg-3"><div class="erpg-label">ERPG-3 (危命)</div><div class="erpg-value">${escapeHtml(erg.erpg.e3)} ${escapeHtml(erg.erpg.unit)}</div></div>
+      </div>` : '';
+
+    safetyBody.innerHTML = `
+      <div class="ppe-box">
+        <strong>🦺 防護衣著裝等級（${escapeHtml(erg.ppeLevel || 'B 級')}）：</strong>${escapeHtml(erg.ppeDetail || '')}
+      </div>
+      ${erpgHtml}
+      <div class="safety-alert-box">
+        <strong>⚠️ 現場毒化物安全建議：</strong>${escapeHtml(erg.safetyAdvice || '')}
+      </div>
+      <div>
+        <strong style="font-size:12.5px; color:var(--accent);">🛡️ 人員現場救災防護措施：</strong>
+        <ul class="sop-list" style="font-size:12.5px; margin-top:5px;">
+          ${(erg.rescueMeasures || []).map((m) => `<li>${escapeHtml(m)}</li>`).join('')}
+        </ul>
+      </div>
+    `;
+  }
+
   // Google 地圖連動
   if (factory) {
     const mapQuery = [factory.address, factory.name].filter(Boolean).join(' ');
@@ -836,6 +871,24 @@ function openChemModal(chem) {
         <div class="kv-box"><div class="kv-label">大量｜隔離／晝／夜</div><div class="kv-value">${erg.largeIso}m / ${erg.largeDay}m / ${erg.largeNight}m</div></div>
       </div>
       <p style="margin:8px 0 0; font-size:12.5px; line-height:1.5;">${escapeHtml(erg.shelterNote)}</p>
+    </div>
+
+    <div class="info-section">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px;">
+        <h3 style="margin:0;">🦺 救災安全與防護措施（SDS 參考）</h3>
+        <span class="badge ${String(erg.ppeLevel).includes('A') ? 'badge-danger' : String(erg.ppeLevel).includes('B') ? 'badge-warn' : ''}">防護 ${escapeHtml(erg.ppeLevel || 'B 級')}</span>
+      </div>
+      <div class="ppe-box" style="margin-bottom:8px;">${escapeHtml(erg.ppeDetail || '')}</div>
+      ${erg.erpg ? `
+      <div class="erpg-grid" style="margin-bottom:8px;">
+        <div class="erpg-cell erpg-1"><div class="erpg-label">ERPG-1 (輕微)</div><div class="erpg-value">${escapeHtml(erg.erpg.e1)} ${escapeHtml(erg.erpg.unit)}</div></div>
+        <div class="erpg-cell erpg-2"><div class="erpg-label">ERPG-2 (保護)</div><div class="erpg-value">${escapeHtml(erg.erpg.e2)} ${escapeHtml(erg.erpg.unit)}</div></div>
+        <div class="erpg-cell erpg-3"><div class="erpg-label">ERPG-3 (危命)</div><div class="erpg-value">${escapeHtml(erg.erpg.e3)} ${escapeHtml(erg.erpg.unit)}</div></div>
+      </div>` : ''}
+      <div class="safety-alert-box" style="margin-bottom:8px;"><strong>⚠️ 安全建議：</strong>${escapeHtml(erg.safetyAdvice || '')}</div>
+      <ul class="sop-list" style="font-size:12.5px;">
+        ${(erg.rescueMeasures || []).map((m) => `<li>${escapeHtml(m)}</li>`).join('')}
+      </ul>
     </div>
 
     <div class="info-section">

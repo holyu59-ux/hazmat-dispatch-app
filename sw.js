@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hazmat-dispatch-v4';
+const CACHE_NAME = 'hazmat-dispatch-v5';
 const ASSETS = [
   './',
   './index.html',

@@ -35,6 +35,7 @@ let subSearch = '';
 // ERG 擴散模擬狀態
 let ergFactoryIdx = 0;
 let ergChemIdx = 0;
+let currentErgChem = null;
 let ergSize = 'small';
 let ergTime = 'day';
 let ergWindDirDeg = 45; // 風吹來的方向（0=北, 90=東）
@@ -427,20 +428,13 @@ function openFactoryModal(factory) {
     document.getElementById('factoryModal').classList.remove('is-open');
     ergFactoryIdx = fIdx;
     document.getElementById('ergFactorySelect').value = String(fIdx);
-    // 若該廠有對應毒化物，自動選第一項帶入 ERG
-    if (factory.chemicals.length > 0) {
-      const matched = findSubstanceByName(factory.chemicals[0]);
-      if (matched) {
-        ergChemIdx = ALL_SUBSTANCES.indexOf(matched);
-        document.getElementById('ergChemSelect').value = String(ergChemIdx);
-      }
-    }
+    populateErgChemSelectForFactory(factory);
     if (ZONE_COORDS[factory.zone]) {
       refreshWeather({ targetZone: factory.zone });
     }
     renderErgSimulation();
     switchTab('erg');
-    showToast(`已帶入「${factory.name}」至 ERG 擴散模擬`);
+    showToast(`已帶入「${factory.name}」（${factory.chemicals.length} 項毒化物）`);
   });
 
   document.getElementById('factoryModal').classList.add('is-open');
@@ -543,13 +537,42 @@ function exportSubstancesCsv() {
 function populateErgSelects() {
   const fSel = document.getElementById('ergFactorySelect');
   fSel.innerHTML = FACTORIES_DATA.map((f, i) =>
-    `<option value="${i}">${escapeHtml(f.zone)}｜${escapeHtml(f.name)}</option>`
+    `<option value="${i}">${escapeHtml(f.zone)}｜${escapeHtml(f.name)}（${f.chemicals.length} 項）</option>`
   ).join('');
+  populateErgChemSelectForFactory(FACTORIES_DATA[ergFactoryIdx] || FACTORIES_DATA[0]);
+}
 
+function populateErgChemSelectForFactory(factory, preferredChemName = null) {
   const cSel = document.getElementById('ergChemSelect');
-  // 優先把 ERG 代表物質（氯、氨、氫氟酸、鹽酸、甲苯、硫酸、二硫化碳…）排到前面方便快選
+  const hintEl = document.getElementById('ergChemHint');
+  const factoryChems = (factory?.chemicals || []).filter(Boolean);
+  const usedIndices = new Set();
+
+  const factoryOptions = [];
+  let defaultValue = null;
+
+  for (const rawName of factoryChems) {
+    const matched = findSubstanceByName(rawName);
+    if (matched) {
+      const idx = ALL_SUBSTANCES.indexOf(matched);
+      if (usedIndices.has(idx)) continue;
+      usedIndices.add(idx);
+      const val = `idx:${idx}`;
+      if (defaultValue === null || (preferredChemName && rawName === preferredChemName)) {
+        defaultValue = val;
+      }
+      factoryOptions.push(`<option value="${val}">🏭 ${escapeHtml(rawName)}${matched.name !== rawName ? `（對應：${escapeHtml(matched.name)}）` : ''}</option>`);
+    } else {
+      const val = `raw:${encodeURIComponent(rawName)}`;
+      if (defaultValue === null || (preferredChemName && rawName === preferredChemName)) {
+        defaultValue = val;
+      }
+      factoryOptions.push(`<option value="${val}">🏭 ${escapeHtml(rawName)}（廠家登錄物質）</option>`);
+    }
+  }
+
   const priorityOrder = ['氯', '無水氨', '氫氟酸', '鹽酸', '硫化氫', '二氧化硫', '硝酸', '硫酸', '氫氧化鈉', '苯', '甲苯', '二硫化碳', '丙酮'];
-  const sorted = [...ALL_SUBSTANCES].sort((a, b) => {
+  const otherSubstances = ALL_SUBSTANCES.filter((_, i) => !usedIndices.has(i)).sort((a, b) => {
     const ai = priorityOrder.findIndex((p) => a.name.includes(p));
     const bi = priorityOrder.findIndex((p) => b.name.includes(p));
     if (ai !== -1 && bi !== -1) return ai - bi;
@@ -557,12 +580,57 @@ function populateErgSelects() {
     if (bi !== -1) return 1;
     return 0;
   });
-  ergChemIdx = ALL_SUBSTANCES.indexOf(sorted[0]);
 
-  cSel.innerHTML = sorted.map((c) => {
+  const otherOptions = otherSubstances.map((c) => {
     const idx = ALL_SUBSTANCES.indexOf(c);
-    return `<option value="${idx}" ${idx === ergChemIdx ? 'selected' : ''}>[${c.category.slice(0, 3)}] ${escapeHtml(c.name)}</option>`;
-  }).join('');
+    return `<option value="idx:${idx}">[${c.category.slice(0, 3)}] ${escapeHtml(c.name)}</option>`;
+  });
+
+  const groups = [];
+  if (factoryOptions.length > 0) {
+    groups.push(`<optgroup label="🏭 該廠家運作之毒化物（${factoryOptions.length} 項）">${factoryOptions.join('')}</optgroup>`);
+  }
+  groups.push(`<optgroup label="📚 其他列管物質（環境部／職安署／消防署）">${otherOptions.join('')}</optgroup>`);
+  cSel.innerHTML = groups.join('');
+
+  if (defaultValue === null && otherSubstances.length > 0) {
+    defaultValue = `idx:${ALL_SUBSTANCES.indexOf(otherSubstances[0])}`;
+  }
+  if (defaultValue) {
+    cSel.value = defaultValue;
+  }
+  resolveSelectedErgChem(cSel.value);
+
+  if (hintEl) {
+    hintEl.textContent = factoryOptions.length > 0
+      ? `已優先載入「${factory.name}」運作之 ${factoryOptions.length} 項毒化物`
+      : '此廠家清單暫無登錄毒化物，已顯示全部列管物質';
+  }
+}
+
+function resolveSelectedErgChem(value) {
+  if (!value) {
+    currentErgChem = ALL_SUBSTANCES[0];
+    return;
+  }
+  if (value.startsWith('idx:')) {
+    const idx = Number(value.slice(4));
+    ergChemIdx = idx;
+    currentErgChem = ALL_SUBSTANCES[idx] || ALL_SUBSTANCES[0];
+  } else if (value.startsWith('raw:')) {
+    const name = decodeURIComponent(value.slice(4));
+    currentErgChem = {
+      source: 'env',
+      category: '廠家運作清單',
+      controlNo: '-',
+      seq: '-',
+      name,
+      enName: '（廠家登錄物質）',
+      state: '液體',
+      toxClass: '廠家運作毒化物',
+      instruments: []
+    };
+  }
 }
 
 function syncErgWindInputs() {
@@ -586,7 +654,7 @@ function buildSectorPath(cx, cy, r, startDeg, endDeg) {
 
 function renderErgSimulation() {
   const factory = FACTORIES_DATA[ergFactoryIdx] || FACTORIES_DATA[0];
-  const chem = ALL_SUBSTANCES[ergChemIdx] || ALL_SUBSTANCES[0];
+  const chem = currentErgChem || ALL_SUBSTANCES[ergChemIdx] || ALL_SUBSTANCES[0];
   const erg = getErgProfile(chem);
 
   const isoM = ergSize === 'small' ? erg.smallIso : erg.largeIso;
@@ -790,8 +858,11 @@ function openChemModal(chem) {
   document.getElementById('btnOpenErgFromChem').addEventListener('click', () => {
     const idx = ALL_SUBSTANCES.indexOf(chem);
     if (idx !== -1) {
-      ergChemIdx = idx;
-      document.getElementById('ergChemSelect').value = String(idx);
+      const factory = FACTORIES_DATA[ergFactoryIdx] || FACTORIES_DATA[0];
+      populateErgChemSelectForFactory(factory);
+      const cSel = document.getElementById('ergChemSelect');
+      cSel.value = `idx:${idx}`;
+      resolveSelectedErgChem(cSel.value);
     }
     document.getElementById('chemModal').classList.remove('is-open');
     renderErgSimulation();
@@ -870,13 +941,17 @@ function bindEvents() {
   document.getElementById('ergFactorySelect').addEventListener('change', (e) => {
     ergFactoryIdx = Number(e.target.value);
     const factory = FACTORIES_DATA[ergFactoryIdx];
+    populateErgChemSelectForFactory(factory);
     if (factory && ZONE_COORDS[factory.zone]) {
       refreshWeather({ targetZone: factory.zone });
     }
     renderErgSimulation();
+    if (factory) {
+      showToast(`已載入「${factory.name}」的 ${factory.chemicals.length} 項毒化物`);
+    }
   });
   document.getElementById('ergChemSelect').addEventListener('change', (e) => {
-    ergChemIdx = Number(e.target.value);
+    resolveSelectedErgChem(e.target.value);
     renderErgSimulation();
   });
   document.getElementById('ergSizeSelect').addEventListener('change', (e) => {

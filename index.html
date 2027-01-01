@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>技術小組出勤快查 App｜儀器・化學品・廠家・平面資料</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 頂部簡潔標題列 -->
+    <header class="topbar">
+      <div class="brand">
+        <img src="./icons/icon.svg" alt="圖示" class="brand-logo" />
+        <div>
+          <h1 class="brand-title">技術小組出勤快查</h1>
+          <p class="brand-sub" id="statusSubtitle">9 大儀器 · 347 筆毒化物 · 294 家廠家</p>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <a id="btnOpenDrive" href="https://drive.google.com/drive/folders/1_HpUW9uRmc41Bp9_byC_Gk_fnKN_gT_L" target="_blank" rel="noopener noreferrer" class="btn btn-sm">
+          ☁️ <span class="hide-sm">雲端原檔</span>
+        </a>
+        <button type="button" id="btnLockApp" class="btn btn-sm" title="鎖定畫面">🔒</button>
+        <button type="button" id="btnToggleTheme" class="btn btn-sm" title="切換深色／淺色模式">☀️</button>
+      </div>
+    </header>
+
+    <!-- 即時氣象狀態條（風速、風向、天氣狀況、最近測站／工業區連動） -->
+    <section class="weather-bar" id="weatherBar" aria-label="即時氣象資訊">
+      <div class="weather-main">
+        <span class="weather-icon" id="wxIcon">🌡️</span>
+        <div class="weather-summary">
+          <div class="weather-primary">
+            <strong id="wxStatus">讀取即時氣象中…</strong>
+            <span class="wx-sep">·</span>
+            <span id="wxTemp">--°C</span>
+            <span class="wx-sep">·</span>
+            <span id="wxHumidity">濕度 --%</span>
+          </div>
+          <div class="weather-wind">
+            <span class="wind-compass" id="wxCompass" title="風吹向指示">
+              <span class="wind-arrow" id="wxArrow">↑</span>
+            </span>
+            <strong id="wxWindText">風向 -- · 風速 -- m/s</strong>
+            <span id="wxLocationText" class="wx-loc">定位中…</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="weather-actions">
+        <button type="button" id="btnRefreshWeather" class="btn btn-sm" title="依目前位置重新抓取氣象">📍 <span class="hide-sm">定位更新</span></button>
+        <a id="btnCwaMap" href="https://www.cwa.gov.tw/V8/C/W/OBS_Map.html" target="_blank" rel="noopener noreferrer" class="btn btn-sm" title="開啟中央氣象署即時觀測地圖">
+          🌤️ <span class="hide-sm">氣象署測站</span>
+        </a>
+      </div>
+    </section>
+
+    <!-- 桌面版上方四大分頁 -->
+    <nav class="nav-tabs" role="tablist" aria-label="主要功能">
+      <button type="button" class="nav-tab is-active" data-tab="instruments">🔬 儀器與化學品</button>
+      <button type="button" class="nav-tab" data-tab="factories">🏭 廠家基本資料</button>
+      <button type="button" class="nav-tab" data-tab="substances">📋 物質清單</button>
+      <button type="button" class="nav-tab" data-tab="floorplans">🗺️ 平面資料與清單</button>
+    </nav>
+
+    <!-- 主內容區 -->
+    <main class="main-content">
+      <!-- 分頁 1：儀器與化學品 -->
+      <section class="tab-panel is-active" id="panel-instruments">
+        <div class="toolbar-box">
+          <div class="search-row">
+            <input type="search" id="instSearchInput" class="search-input" placeholder="搜尋化學品中文名、英文名、CAS No. 或列管編號..." />
+            <select id="instStateFilter" class="filter-select" aria-label="物質型態">
+              <option value="all">全部型態</option>
+              <option value="氣體">氣體</option>
+              <option value="液體">液體</option>
+              <option value="固體">固體</option>
+            </select>
+          </div>
+          <div class="instrument-pills" id="instrumentPills"></div>
+        </div>
+
+        <div class="result-meta" id="instResultMeta"></div>
+        <div class="card-grid" id="instChemGrid"></div>
+      </section>
+
+      <!-- 分頁 2：廠家基本資料 -->
+      <section class="tab-panel" id="panel-factories">
+        <div class="toolbar-box">
+          <div class="search-row">
+            <select id="factoryZoneSelect" class="filter-select" aria-label="選擇工業區"></select>
+            <input type="search" id="factorySearchInput" class="search-input" placeholder="搜尋廠家名稱、地址、負責人、電話或運作毒化物..." />
+          </div>
+        </div>
+
+        <div class="result-meta" id="factoryResultMeta"></div>
+        <div class="card-grid factory-grid" id="factoryGrid"></div>
+      </section>
+
+      <!-- 分頁 3：物質清單總表 -->
+      <section class="tab-panel" id="panel-substances">
+        <div class="toolbar-box">
+          <div class="search-row">
+            <input type="search" id="subSearchInput" class="search-input" placeholder="快速篩選列管編號、中文名、CAS No. 或毒性分類..." />
+            <select id="subClassFilter" class="filter-select" aria-label="毒性分類">
+              <option value="all">全部分類</option>
+              <option value="1">第 1 類</option>
+              <option value="2">第 2 類</option>
+              <option value="3">第 3 類</option>
+              <option value="4">第 4 類</option>
+            </select>
+            <button type="button" id="btnExportSubCsv" class="btn btn-primary btn-sm">匯出 CSV</button>
+          </div>
+        </div>
+
+        <div class="result-meta" id="subResultMeta"></div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>列管編號</th>
+                <th>中文名稱</th>
+                <th>CAS No.</th>
+                <th>型態</th>
+                <th>毒性分類</th>
+                <th>可分析儀器</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="subTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 分頁 4：平面資料與清單 -->
+      <section class="tab-panel" id="panel-floorplans">
+        <div class="toolbar-box">
+          <div class="search-row">
+            <select id="planZoneSelect" class="filter-select" aria-label="選擇轄區工業區"></select>
+            <a id="btnZoneEarth" href="https://earth.google.com/web/" target="_blank" rel="noopener noreferrer" class="btn btn-sm">
+              🌍 Google Earth 看此區
+            </a>
+            <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+              ＋ 上傳平面圖
+              <input type="file" id="uploadPlanInput" accept="image/*" hidden />
+            </label>
+            <a href="https://drive.google.com/drive/folders/1_HpUW9uRmc41Bp9_byC_Gk_fnKN_gT_L" target="_blank" rel="noopener noreferrer" class="btn btn-sm">
+              📂 雲端圖資
+            </a>
+          </div>
+        </div>
+
+        <div class="plan-layout">
+          <div class="plan-viewer-card">
+            <div class="plan-card-header">
+              <strong id="planTitle">平面圖檢視</strong>
+              <button type="button" id="btnRemovePlan" class="btn btn-danger btn-sm hidden">移除此區圖片</button>
+            </div>
+            <div class="plan-canvas" id="planCanvas"></div>
+          </div>
+
+          <div class="plan-list-card">
+            <div class="plan-card-header">
+              <strong>該區毒化物運作廠家與物質清單</strong>
+              <span class="badge" id="planFactoryCount">0 家</span>
+            </div>
+            <div class="plan-factory-list" id="planFactoryList"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 手機版底部導覽 -->
+    <nav class="mobile-nav" aria-label="手機版導覽">
+      <button type="button" class="mobile-tab is-active" data-tab="instruments"><span>🔬</span><span>儀器</span></button>
+      <button type="button" class="mobile-tab" data-tab="factories"><span>🏭</span><span>廠家</span></button>
+      <button type="button" class="mobile-tab" data-tab="substances"><span>📋</span><span>清單</span></button>
+      <button type="button" class="mobile-tab" data-tab="floorplans"><span>🗺️</span><span>平面圖</span></button>
+    </nav>
+  </div>
+
+  <!-- 化學品應變處置與 SDS 快查 Modal -->
+  <div class="modal-backdrop" id="chemModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <div class="modal-kicker" id="chemModalKicker"></div>
+          <h2 class="modal-title" id="chemModalTitle"></h2>
+          <div class="modal-subtitle" id="chemModalEn"></div>
+        </div>
+        <button type="button" class="btn btn-sm" id="btnCloseChemModal">✕ 關閉</button>
+      </div>
+      <div class="modal-body" id="chemModalBody"></div>
+    </div>
+  </div>
+
+  <!-- 團隊簡易通行密碼鎖畫面 -->
+  <div class="lock-screen" id="lockScreen">
+    <div class="lock-card">
+      <img src="./icons/icon.svg" alt="圖示" style="width:54px; height:54px; margin-bottom:10px;" />
+      <h2 style="margin:0 0 6px; font-size:19px;">技術小組出勤快查</h2>
+      <p style="margin:0 0 18px; font-size:12.5px; color:var(--text-muted); line-height:1.5;">
+        內含轄區廠家聯絡與毒化物清單，<br/>請輸入團隊通行密碼解鎖進入
+      </p>
+      <input type="password" id="unlockInput" class="search-input" style="width:100%; text-align:center; letter-spacing:0.25em; margin-bottom:8px;" placeholder="輸入通行密碼" />
+      <div id="unlockError" style="color:var(--danger); font-size:12px; min-height:18px; margin-bottom:8px;"></div>
+      <button type="button" id="btnUnlock" class="btn btn-primary" style="width:100%; padding:10px;">解鎖進入</button>
+    </div>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

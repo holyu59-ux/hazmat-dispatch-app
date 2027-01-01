@@ -1,0 +1,19 @@
+{
+  "name": "毒化災出勤應變儀表板",
+  "short_name": "應變儀表板",
+  "description": "毒化災／環保顧問現場出勤應變 PWA：化學品快查卡、廠商聯絡窗口、互動式平面圖與風向警戒圈、偵測標記與出勤紀錄匯出。",
+  "lang": "zh-Hant-TW",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0f172a",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

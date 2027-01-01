@@ -1,21 +1,27 @@
-import { INSTRUMENTS, TOXICS_DATA, FACTORIES_DATA, DRIVE_FOLDER_URL } from './real-data.js';
+import { INSTRUMENTS, TOXICS_DATA, FACTORIES_DATA } from './real-data.js';
+import { OSHA_CHEMICALS, NFA_CHEMICALS, getErgProfile } from './extra-data.js';
 import {
   ZONE_COORDS,
   CWA_OBS_MAP_URL,
   fetchWeatherByCoords,
   getBrowserPosition,
   findNearestZone,
-  buildGoogleEarthUrl,
-  buildGoogleMapsUrl,
-  buildZoneEarthUrl
+  degToCompassZh,
+  buildGoogleMapsUrl
 } from './weather.js';
 
-const FLOORPLAN_STORAGE_KEY = 'hazmat_zone_floorplans_v2';
 const THEME_STORAGE_KEY = 'hazmat_theme_v2';
 const UNLOCK_STORAGE_KEY = 'hazmat_team_unlocked_v3';
 const TEAM_PASSCODE = '2027';
 
-let activeTab = 'instruments';
+// 統一整合三套法規物質清單
+const ENV_CHEMICALS = TOXICS_DATA.map((c) => ({
+  ...c,
+  source: 'env',
+  category: '環境部毒化物'
+}));
+const ALL_SUBSTANCES = [...ENV_CHEMICALS, ...OSHA_CHEMICALS, ...NFA_CHEMICALS];
+
 let selectedInstrumentId = 0;
 let instSearch = '';
 let instStateFilter = 'all';
@@ -23,31 +29,28 @@ let instStateFilter = 'all';
 let factoryZone = 'all';
 let factorySearch = '';
 
+let subSource = 'all'; // all | env | osha | nfa
 let subSearch = '';
-let subClassFilter = 'all';
+
+// ERG 擴散模擬狀態
+let ergFactoryIdx = 0;
+let ergChemIdx = 0;
+let ergSize = 'small';
+let ergTime = 'day';
+let ergWindDirDeg = 45; // 風吹來的方向（0=北, 90=東）
+let ergWindSpeed = 3.0;
+let ergMapType = 'm'; // m = 街道, k = 衛星
+let factoryModalMapType = 'm';
+let currentFactoryForModal = null;
+
+// 暫存最近一次即時氣象
+let latestLiveWeather = { windDirDeg: 45, windSpeed: 3.0 };
 
 const zones = [...new Set(FACTORIES_DATA.map((f) => f.zone))];
-let planZone = zones[0] || '';
 
-function loadFloorplans() {
-  try {
-    return JSON.parse(localStorage.getItem(FLOORPLAN_STORAGE_KEY) || '{}');
-  } catch {
-    return {};
-  }
+function buildGoogleMapsEmbedUrl(query, mapType = 'm', zoom = 16) {
+  return `https://maps.google.com/maps?q=${encodeURIComponent(query)}&t=${mapType}&z=${zoom}&output=embed`;
 }
-
-function saveFloorplans(map) {
-  try {
-    localStorage.setItem(FLOORPLAN_STORAGE_KEY, JSON.stringify(map));
-    return true;
-  } catch {
-    showToast('圖片過大，無法儲存於本機快取（建議壓縮後上傳）');
-    return false;
-  }
-}
-
-let customFloorplans = loadFloorplans();
 
 function init() {
   const savedTheme = localStorage.getItem(THEME_STORAGE_KEY) || 'dark';
@@ -58,23 +61,23 @@ function init() {
   }
 
   document.getElementById('statusSubtitle').textContent =
-    `${INSTRUMENTS.length} 大儀器 · ${TOXICS_DATA.length} 筆毒化物 · ${FACTORIES_DATA.length} 家廠家`;
+    `${INSTRUMENTS.length} 大儀器 · ${ALL_SUBSTANCES.length} 筆列管物質 · ${FACTORIES_DATA.length} 家廠家`;
   document.getElementById('btnCwaMap').href = CWA_OBS_MAP_URL;
 
-  // 通行密碼鎖：每台裝置解鎖一次即記住
   if (localStorage.getItem(UNLOCK_STORAGE_KEY) !== '1') {
     document.getElementById('lockScreen').classList.add('is-locked');
   }
 
-  populateZoneSelects();
+  populateFactoryZoneSelect();
+  populateErgSelects();
   renderInstrumentPills();
   renderInstrumentChemicals();
   renderFactories();
+  renderSubSourcePills();
   renderSubstancesTable();
-  renderFloorplanView();
+  renderErgSimulation();
   bindEvents();
 
-  // 自動抓取最近位置／工業區即時氣象
   refreshWeather({ preferGps: true });
 }
 
@@ -111,14 +114,27 @@ function normalizeCasForLink(casNo) {
   return match ? match[0] : '';
 }
 
+function getSourceBadge(chem) {
+  if (chem.source === 'osha') return '<span class="badge badge-warn">職安署列管</span>';
+  if (chem.source === 'nfa') return '<span class="badge badge-purple">消防署危險品</span>';
+  return '<span class="badge">環境部毒化物</span>';
+}
+
 function getMatchingFactories(chem) {
-  const nameClean = chem.name.replace(/\s+/g, '');
+  const nameClean = String(chem.name || '').split('（')[0].replace(/\s+/g, '');
+  if (!nameClean) return [];
   return FACTORIES_DATA.filter((f) =>
     f.chemicals.some((c) => {
       const fc = c.replace(/\s+/g, '');
       return fc === nameClean || (fc.length >= 2 && (nameClean.includes(fc) || fc.includes(nameClean)));
     })
   );
+}
+
+function findSubstanceByName(rawName) {
+  const target = String(rawName || '').trim();
+  return ALL_SUBSTANCES.find((c) => c.name === target)
+    || ALL_SUBSTANCES.find((c) => c.name.includes(target) || target.includes(c.name.split('（')[0]));
 }
 
 // ===== 即時氣象 =====
@@ -142,16 +158,16 @@ async function refreshWeather({ preferGps = false, targetZone = null } = {}) {
       lon = pos.lon;
       const nearest = findNearestZone(lat, lon);
       label = nearest
-        ? `目前定位 · 最近工業區：${nearest.name}（約 ${nearest.distanceKm.toFixed(1)} km）`
+        ? `目前定位 · 最近：${nearest.name}（約 ${nearest.distanceKm.toFixed(1)} km）`
         : '目前裝置定位';
     } catch {
-      const fallbackZone = ZONE_COORDS[planZone] ? planZone : '新竹科學園區';
+      const fallbackZone = '新竹科學園區';
       lat = ZONE_COORDS[fallbackZone].lat;
       lon = ZONE_COORDS[fallbackZone].lon;
-      label = `${fallbackZone}（未開啟定位，預設參考座標）`;
+      label = `${fallbackZone}（預設參考座標）`;
     }
   } else {
-    const fallbackZone = ZONE_COORDS[planZone] ? planZone : '新竹科學園區';
+    const fallbackZone = '新竹科學園區';
     lat = ZONE_COORDS[fallbackZone].lat;
     lon = ZONE_COORDS[fallbackZone].lon;
     label = `${fallbackZone}（${ZONE_COORDS[fallbackZone].stationHint}）`;
@@ -159,6 +175,10 @@ async function refreshWeather({ preferGps = false, targetZone = null } = {}) {
 
   try {
     const wx = await fetchWeatherByCoords(lat, lon);
+    latestLiveWeather = {
+      windDirDeg: Number(wx.windDirDeg ?? 45),
+      windSpeed: Number(wx.windSpeed ?? 3.0)
+    };
     document.getElementById('wxIcon').textContent = wx.weatherIcon;
     statusEl.textContent = wx.weatherText;
     document.getElementById('wxTemp').textContent = `${wx.temp ?? '--'}°C`;
@@ -168,54 +188,23 @@ async function refreshWeather({ preferGps = false, targetZone = null } = {}) {
     document.getElementById('wxWindText').textContent =
       `${wx.windDirText} ${wx.windDirDeg ?? '--'}° · 風速 ${wx.windSpeed ?? '--'} m/s${gustText}`;
 
-    // 氣象風向為「風吹來的方向」，箭頭旋轉 +180° 表示下風擴散方向
     const blowToDeg = (Number(wx.windDirDeg || 0) + 180) % 360;
     document.getElementById('wxArrow').style.transform = `rotate(${blowToDeg}deg)`;
     document.getElementById('wxCompass').title = `風自 ${wx.windDirDeg}° 吹來（下風擴散約 ${blowToDeg}°）`;
     locEl.textContent = `${label} · ${wx.observedAt.slice(11, 16) || '即時'}`;
+
+    // 同步更新 ERG 擴散圖
+    ergWindDirDeg = latestLiveWeather.windDirDeg;
+    ergWindSpeed = latestLiveWeather.windSpeed;
+    syncErgWindInputs();
+    renderErgSimulation();
   } catch {
-    statusEl.textContent = '目前離線（可點氣象署測站查看）';
+    statusEl.textContent = '離線中（可點氣象署測站查看）';
     locEl.textContent = label;
   }
 }
 
-function buildEmergencySop(chem) {
-  const isGas = String(chem.state || '').includes('氣');
-  const isLiquid = String(chem.state || '').includes('液');
-  const tox = String(chem.toxClass || '');
-  const isHighTox = tox.includes('1') || tox.includes('2') || tox.includes('3');
-
-  const steps = [];
-  if (isGas) {
-    steps.push('立即於上風處建立警戒區（建議初步隔離 100 公尺以上，並依上方即時風向動態擴大下風處疏散範圍）。');
-    steps.push('人員進入熱區前應穿戴 A 級或依濃度評估之氣密防護衣搭配正壓式自給空氣呼吸器（SCBA）。');
-    steps.push('優先確認是否可安全關閉氣源或緊急遮斷閥；氣體洩漏時避免產生火花或引火源。');
-    steps.push('以水霧稀釋抑霧（如為禁水性或遇水產生劇毒氣體物質，請先依 SDS 確認後再執行）。');
-  } else if (isLiquid) {
-    steps.push('立即於上風處警戒隔離（建議初步 50 公尺以上），禁止非應變人員進入並防範流體擴散。');
-    steps.push(isHighTox
-      ? '本物質具第 1–3 類毒性風險，建議穿戴 A/B 級化學防護衣＋正壓呼吸器（SCBA）及耐化手套。'
-      : '穿戴適當化學防護衣、全面罩護目鏡、耐化手套及呼吸防護具進行偵測與圍堵。');
-    steps.push('使用吸液棉、防漏沙袋或阻液堤圍堵，嚴防洩漏液流入雨水溝、排水系統或河川。');
-    steps.push('以無火花工具與密閉容器回收吸附材，並依廢棄物規定標示暫存。');
-  } else {
-    steps.push('立即隔離現場並避免揚塵，關閉附近通風空調以免粉塵擴散。');
-    steps.push('穿戴防塵呼吸防護具（高毒性物質改用 SCBA）、護目鏡及耐化手套／防護服。');
-    steps.push('以濕潤方式或專用吸塵設備小心收集固體散落物，置入密封容器標示處理。');
-  }
-
-  const instNames = (chem.instruments || []).map(getInstrumentName);
-  if (instNames.length > 0) {
-    steps.push(`現場儀器篩測建議：優先使用 ${instNames.join('、')} 進行定性／定量確認，並持續追蹤濃度變化。`);
-  } else {
-    steps.push('目前清單未登錄可直接快速分析之儀器，建議先行採樣送驗並依廠家 SDS 與現場標示進行初判。');
-  }
-  steps.push('確認事故狀況後，依規定完成毒化災緊急通報並持續更新下風處敏感區域監測數據。');
-  return steps;
-}
-
 function switchTab(tab) {
-  activeTab = tab;
   document.querySelectorAll('.nav-tab, .mobile-tab').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.tab === tab);
   });
@@ -224,19 +213,13 @@ function switchTab(tab) {
   });
 }
 
-function populateZoneSelects() {
+function populateFactoryZoneSelect() {
   const fSel = document.getElementById('factoryZoneSelect');
   fSel.innerHTML = `<option value="all">全部工業區（${FACTORIES_DATA.length} 家）</option>` +
     zones.map((z) => {
       const cnt = FACTORIES_DATA.filter((f) => f.zone === z).length;
       return `<option value="${escapeHtml(z)}">${escapeHtml(z)}（${cnt}）</option>`;
     }).join('');
-
-  const pSel = document.getElementById('planZoneSelect');
-  pSel.innerHTML = zones.map((z) => {
-    const cnt = FACTORIES_DATA.filter((f) => f.zone === z).length;
-    return `<option value="${escapeHtml(z)}" ${z === planZone ? 'selected' : ''}>${escapeHtml(z)}（${cnt} 家）</option>`;
-  }).join('');
 }
 
 // ===== 分頁 1：儀器與化學品 =====
@@ -245,11 +228,11 @@ function renderInstrumentPills() {
   const allBtn = `
     <button type="button" class="inst-pill ${selectedInstrumentId === 0 ? 'is-active' : ''}" data-inst-id="0">
       <span>全部儀器</span>
-      <span class="inst-count">${TOXICS_DATA.length}</span>
+      <span class="inst-count">${ENV_CHEMICALS.length}</span>
     </button>
   `;
   const instBtns = INSTRUMENTS.map((inst) => {
-    const count = TOXICS_DATA.filter((c) => (c.instruments || []).includes(inst.id)).length;
+    const count = ENV_CHEMICALS.filter((c) => (c.instruments || []).includes(inst.id)).length;
     return `
       <button type="button" class="inst-pill ${selectedInstrumentId === inst.id ? 'is-active' : ''}" data-inst-id="${inst.id}" title="${escapeHtml(inst.desc)}">
         <span>${escapeHtml(inst.short)}</span>
@@ -270,7 +253,7 @@ function renderInstrumentPills() {
 
 function renderInstrumentChemicals() {
   const q = instSearch.trim().toLowerCase();
-  const list = TOXICS_DATA.filter((c) => {
+  const list = ENV_CHEMICALS.filter((c) => {
     if (selectedInstrumentId !== 0 && !(c.instruments || []).includes(selectedInstrumentId)) return false;
     if (instStateFilter !== 'all' && !String(c.state || '').includes(instStateFilter)) return false;
     if (!q) return true;
@@ -280,7 +263,7 @@ function renderInstrumentChemicals() {
   const activeInst = INSTRUMENTS.find((i) => i.id === selectedInstrumentId);
   document.getElementById('instResultMeta').innerHTML = `
     <span>${activeInst ? `目前儀器：<strong>${escapeHtml(activeInst.name)}</strong> — ${escapeHtml(activeInst.desc)}` : '顯示全部列管毒化物'}</span>
-    <span>共 <strong>${list.length}</strong> 筆（點卡片查看應變處置與 SDS）</span>
+    <span>共 <strong>${list.length}</strong> 筆（點卡片查看處置、ERG 與 SDS）</span>
   `;
 
   const grid = document.getElementById('instChemGrid');
@@ -292,13 +275,13 @@ function renderInstrumentChemicals() {
   const maxShow = 120;
   const shown = list.slice(0, maxShow);
   grid.innerHTML = shown.map((c) => {
-    const idx = TOXICS_DATA.indexOf(c);
+    const idx = ALL_SUBSTANCES.indexOf(c);
     const instTags = (c.instruments || []).map((id) => `<span class="tag">${escapeHtml(getInstrumentName(id))}</span>`).join('');
     const toxBadgeClass = String(c.toxClass || '').includes('1') || String(c.toxClass || '').includes('3')
       ? 'badge-danger'
       : String(c.toxClass || '').includes('2') ? 'badge-warn' : 'badge-green';
     return `
-      <button type="button" class="item-card is-clickable" data-chem-idx="${idx}">
+      <button type="button" class="item-card is-clickable" data-sub-idx="${idx}">
         <div class="card-head">
           <div>
             <div class="card-title">${escapeHtml(c.name)}</div>
@@ -318,12 +301,12 @@ function renderInstrumentChemicals() {
     `;
   }).join('') + (list.length > maxShow ? `<div class="empty-state">僅顯示前 ${maxShow} 筆，請輸入關鍵字或點選上方儀器縮小範圍。</div>` : '');
 
-  grid.querySelectorAll('[data-chem-idx]').forEach((card) => {
-    card.addEventListener('click', () => openChemModal(TOXICS_DATA[Number(card.dataset.chemIdx)]));
+  grid.querySelectorAll('[data-sub-idx]').forEach((card) => {
+    card.addEventListener('click', () => openChemModal(ALL_SUBSTANCES[Number(card.dataset.subIdx)]));
   });
 }
 
-// ===== 分頁 2：廠家基本資料 =====
+// ===== 分頁 2：廠家基本資料（點選看毒化物 + Google 地圖） =====
 function renderFactories() {
   const q = factorySearch.trim().toLowerCase();
   const list = FACTORIES_DATA.filter((f) => {
@@ -334,7 +317,7 @@ function renderFactories() {
 
   document.getElementById('factoryResultMeta').innerHTML = `
     <span>${factoryZone === 'all' ? '全部轄區工業區' : escapeHtml(factoryZone)}</span>
-    <span>共 <strong>${list.length}</strong> 家運作廠家</span>
+    <span>共 <strong>${list.length}</strong> 家運作廠家（點選卡片展開詳情與地圖）</span>
   `;
 
   const grid = document.getElementById('factoryGrid');
@@ -344,14 +327,13 @@ function renderFactories() {
   }
 
   grid.innerHTML = list.map((f) => {
+    const fIdx = FACTORIES_DATA.indexOf(f);
     const cleanPhone = String(f.phone || '').split('#')[0].replace(/[^0-9+]/g, '');
-    const earthUrl = buildGoogleEarthUrl(f);
     const mapsUrl = buildGoogleMapsUrl(f);
-    const chemTags = f.chemicals.map((ch) =>
-      `<button type="button" class="tag tag-chem-btn" data-jump-chem="${escapeHtml(ch)}" title="點選查看處置與 SDS">${escapeHtml(ch)}</button>`
-    ).join('');
+    const previewChems = f.chemicals.slice(0, 4);
+    const moreCount = Math.max(0, f.chemicals.length - 4);
     return `
-      <div class="item-card">
+      <div class="item-card is-clickable" data-factory-idx="${fIdx}" role="button" tabindex="0">
         <div class="card-head">
           <div>
             <div class="card-title">${escapeHtml(f.name)}</div>
@@ -360,79 +342,188 @@ function renderFactories() {
           <span class="badge">${escapeHtml(f.zone)}</span>
         </div>
         <div class="factory-info-row">
-          <div>👤 毒管負責人：<strong>${escapeHtml(f.manager || '未填寫')}</strong></div>
-          <div>☎️ 電話：<strong>${escapeHtml(f.phone || '未填寫')}</strong> ${f.fax ? `｜傳真：${escapeHtml(f.fax)}` : ''}</div>
+          <div>👤 負責人：<strong>${escapeHtml(f.manager || '未填寫')}</strong> ｜ ☎️ ${escapeHtml(f.phone || '未填寫')}</div>
         </div>
         <div class="tag-row">
-          ${chemTags || '<span class="tag">無登錄毒化物</span>'}
+          ${previewChems.map((ch) => `<span class="tag">${escapeHtml(ch)}</span>`).join('')}
+          ${moreCount > 0 ? `<span class="tag" style="color:var(--accent);">+${moreCount} 種毒化物…</span>` : ''}
         </div>
         <div class="factory-actions">
-          ${cleanPhone ? `<a href="tel:${cleanPhone}" class="btn btn-primary btn-sm">📞 撥號</a>` : ''}
-          <a href="${earthUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-earth btn-sm">🌍 Google Earth</a>
-          <a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">📍 地圖</a>
-          <button type="button" class="btn btn-sm" data-open-zone-plan="${escapeHtml(f.zone)}">🗺️ 平面資料</button>
+          <span class="btn btn-primary btn-sm">📋 看毒化物 (${f.chemicals.length})</span>
+          <a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-maps btn-sm" onclick="event.stopPropagation()">📍 Google 地圖</a>
+          ${cleanPhone ? `<a href="tel:${cleanPhone}" class="btn btn-sm" onclick="event.stopPropagation()">📞 撥號</a>` : ''}
         </div>
       </div>
     `;
   }).join('');
 
-  bindChemJumpButtons(grid);
-  grid.querySelectorAll('[data-open-zone-plan]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      planZone = btn.dataset.openZonePlan;
-      document.getElementById('planZoneSelect').value = planZone;
-      renderFloorplanView();
-      refreshWeather({ targetZone: planZone });
-      switchTab('floorplans');
+  grid.querySelectorAll('[data-factory-idx]').forEach((card) => {
+    card.addEventListener('click', () => {
+      openFactoryModal(FACTORIES_DATA[Number(card.dataset.factoryIdx)]);
     });
   });
 }
 
-// ===== 分頁 3：物質清單總表 =====
+function openFactoryModal(factory) {
+  if (!factory) return;
+  currentFactoryForModal = factory;
+  const fIdx = FACTORIES_DATA.indexOf(factory);
+  const cleanPhone = String(factory.phone || '').split('#')[0].replace(/[^0-9+]/g, '');
+  const mapsUrl = buildGoogleMapsUrl(factory);
+  const mapQuery = [factory.address, factory.name].filter(Boolean).join(' ');
+
+  document.getElementById('factoryModalKicker').innerHTML = `<span class="badge">${escapeHtml(factory.zone)}</span>`;
+  document.getElementById('factoryModalTitle').textContent = factory.name;
+  document.getElementById('factoryModalAddr').textContent = `📍 ${factory.address || '未提供地址'}`;
+
+  document.getElementById('factoryModalBody').innerHTML = `
+    <div class="info-section">
+      <h3>👤 廠家基本與緊急聯絡資料</h3>
+      <div class="kv-grid">
+        <div class="kv-box"><div class="kv-label">毒管負責人</div><div class="kv-value">${escapeHtml(factory.manager || '未填寫')}</div></div>
+        <div class="kv-box"><div class="kv-label">工廠電話</div><div class="kv-value">${escapeHtml(factory.phone || '未填寫')}</div></div>
+        <div class="kv-box"><div class="kv-label">傳真電話</div><div class="kv-value">${escapeHtml(factory.fax || '-')}</div></div>
+        <div class="kv-box"><div class="kv-label">所屬工業區</div><div class="kv-value">${escapeHtml(factory.zone)}</div></div>
+      </div>
+      <div class="factory-actions" style="margin-top:10px;">
+        ${cleanPhone ? `<a href="tel:${cleanPhone}" class="btn btn-primary btn-sm">📞 一鍵撥號</a>` : ''}
+        <a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-maps btn-sm">📍 開啟 Google 地圖導航</a>
+        <button type="button" class="btn btn-sm" id="btnSendToErg">🌬️ 帶入 ERG 擴散模擬</button>
+      </div>
+    </div>
+
+    <div class="info-section">
+      <h3>☣️ 該廠運作之毒化物名稱（${factory.chemicals.length} 項，點選查處置與 SDS）</h3>
+      <div class="tag-row" style="gap:7px;">
+        ${factory.chemicals.length > 0
+          ? factory.chemicals.map((ch) =>
+              `<button type="button" class="tag tag-chem-btn" style="font-size:12.5px; padding:6px 10px;" data-jump-chem="${escapeHtml(ch)}">${escapeHtml(ch)} ↗</button>`
+            ).join('')
+          : '<span class="tag">無登錄毒化物</span>'
+        }
+      </div>
+    </div>
+
+    <div class="info-section">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px;">
+        <h3 style="margin:0;">🗺️ Google 地圖周遭環境</h3>
+        <button type="button" class="btn btn-sm" id="btnToggleFactoryMapType">${factoryModalMapType === 'k' ? '🗺️ 切回街道圖' : '🛰️ 切換衛星圖'}</button>
+      </div>
+      <div class="gmap-frame-wrap">
+        <iframe id="factoryMapIframe" loading="lazy" referrerpolicy="no-referrer-when-downgrade" src="${buildGoogleMapsEmbedUrl(mapQuery, factoryModalMapType, 16)}"></iframe>
+      </div>
+    </div>
+  `;
+
+  bindChemJumpButtons(document.getElementById('factoryModalBody'));
+
+  document.getElementById('btnToggleFactoryMapType').addEventListener('click', (e) => {
+    factoryModalMapType = factoryModalMapType === 'm' ? 'k' : 'm';
+    e.target.textContent = factoryModalMapType === 'k' ? '🗺️ 切回街道圖' : '🛰️ 切換衛星圖';
+    document.getElementById('factoryMapIframe').src = buildGoogleMapsEmbedUrl(mapQuery, factoryModalMapType, 16);
+  });
+
+  document.getElementById('btnSendToErg').addEventListener('click', () => {
+    document.getElementById('factoryModal').classList.remove('is-open');
+    ergFactoryIdx = fIdx;
+    document.getElementById('ergFactorySelect').value = String(fIdx);
+    // 若該廠有對應毒化物，自動選第一項帶入 ERG
+    if (factory.chemicals.length > 0) {
+      const matched = findSubstanceByName(factory.chemicals[0]);
+      if (matched) {
+        ergChemIdx = ALL_SUBSTANCES.indexOf(matched);
+        document.getElementById('ergChemSelect').value = String(ergChemIdx);
+      }
+    }
+    if (ZONE_COORDS[factory.zone]) {
+      refreshWeather({ targetZone: factory.zone });
+    }
+    renderErgSimulation();
+    switchTab('erg');
+    showToast(`已帶入「${factory.name}」至 ERG 擴散模擬`);
+  });
+
+  document.getElementById('factoryModal').classList.add('is-open');
+}
+
+// ===== 分頁 3：三合一物質清單總表 =====
+function renderSubSourcePills() {
+  const counts = {
+    all: ALL_SUBSTANCES.length,
+    env: ENV_CHEMICALS.length,
+    osha: OSHA_CHEMICALS.length,
+    nfa: NFA_CHEMICALS.length
+  };
+  const defs = [
+    { key: 'all', label: '全部法規' },
+    { key: 'env', label: '環境部毒化物' },
+    { key: 'osha', label: '職安署列管危險品' },
+    { key: 'nfa', label: '消防署公共危險物品' }
+  ];
+  const el = document.getElementById('subSourcePills');
+  el.innerHTML = defs.map((d) => `
+    <button type="button" class="inst-pill ${subSource === d.key ? 'is-active' : ''}" data-source="${d.key}">
+      <span>${d.label}</span>
+      <span class="inst-count">${counts[d.key]}</span>
+    </button>
+  `).join('');
+
+  el.querySelectorAll('[data-source]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      subSource = btn.dataset.source;
+      renderSubSourcePills();
+      renderSubstancesTable();
+    });
+  });
+}
+
 function getFilteredSubstances() {
   const q = subSearch.trim().toLowerCase();
-  return TOXICS_DATA.filter((c) => {
-    if (subClassFilter !== 'all' && !String(c.toxClass || '').includes(subClassFilter)) return false;
+  return ALL_SUBSTANCES.filter((c) => {
+    if (subSource !== 'all' && c.source !== subSource) return false;
     if (!q) return true;
-    return `${c.controlNo} ${c.name} ${c.enName} ${c.casNo} ${c.toxClass}`.toLowerCase().includes(q);
+    return `${c.category} ${c.controlNo} ${c.name} ${c.enName} ${c.casNo} ${c.toxClass} ${c.unNo || ''}`.toLowerCase().includes(q);
   });
 }
 
 function renderSubstancesTable() {
   const list = getFilteredSubstances();
   document.getElementById('subResultMeta').innerHTML = `
-    <span>完整列管毒化物物質清單</span>
-    <span>符合 <strong>${list.length}</strong> 筆（顯示前 200 筆）</span>
+    <span>整合環境部毒化物、職安署優先管理／危險品、消防署公共危險物品（第一～六類）</span>
+    <span>符合 <strong>${list.length}</strong> 筆（顯示前 250 筆）</span>
   `;
 
   const tbody = document.getElementById('subTableBody');
-  const shown = list.slice(0, 200);
+  const shown = list.slice(0, 250);
   tbody.innerHTML = shown.map((c) => {
-    const idx = TOXICS_DATA.indexOf(c);
+    const idx = ALL_SUBSTANCES.indexOf(c);
     const instList = (c.instruments || []).map(getInstrumentName).join('、') || '-';
     return `
       <tr>
-        <td><span class="tag tag-mono">${escapeHtml(c.controlNo)}-${escapeHtml(c.seq)}</span></td>
-        <td><strong>${escapeHtml(c.name)}</strong><div style="font-size:11px;color:var(--text-muted);">${escapeHtml(c.enName)}</div></td>
+        <td>${getSourceBadge(c)}</td>
+        <td><span class="tag tag-mono">${escapeHtml(c.controlNo)}</span></td>
+        <td>
+          <strong>${escapeHtml(c.name)}</strong>
+          <div style="font-size:11px;color:var(--text-muted);">${escapeHtml(c.enName)} ${c.unNo ? `· ${escapeHtml(c.unNo)}` : ''}</div>
+        </td>
         <td style="font-family:ui-monospace,monospace;font-size:12px;">${escapeHtml(c.casNo || '-')}</td>
-        <td>${escapeHtml(c.state || '-')}</td>
-        <td>第 ${escapeHtml(c.toxClass || '-')} 類</td>
-        <td style="font-size:12px;max-width:220px;">${escapeHtml(instList)}</td>
+        <td style="font-size:12px;">${escapeHtml(c.state || '-')}<div style="color:var(--text-muted);font-size:11px;">${escapeHtml(c.toxClass || '')}</div></td>
+        <td style="font-size:12px;max-width:190px;">${escapeHtml(instList)}</td>
         <td><button type="button" class="btn btn-sm btn-primary" data-sub-idx="${idx}">處置／SDS</button></td>
       </tr>
     `;
   }).join('');
 
   tbody.querySelectorAll('[data-sub-idx]').forEach((btn) => {
-    btn.addEventListener('click', () => openChemModal(TOXICS_DATA[Number(btn.dataset.subIdx)]));
+    btn.addEventListener('click', () => openChemModal(ALL_SUBSTANCES[Number(btn.dataset.subIdx)]));
   });
 }
 
 function exportSubstancesCsv() {
   const list = getFilteredSubstances();
-  const header = ['列管編號', '序號', '中文名稱', '英文名稱', 'CAS No.', '型態', '毒性分類', '管制濃度', '大量運作基準', '可分析儀器'];
+  const header = ['來源法規', '編號', '中文名稱', '英文名稱', 'CAS No.', 'UN No.', '型態', '分類／毒性', '管制濃度／管制量', '可分析儀器'];
   const rows = list.map((c) => [
-    c.controlNo, c.seq, c.name, c.enName, c.casNo, c.state, c.toxClass, c.conc, c.bulkQty,
+    c.category, c.controlNo, c.name, c.enName, c.casNo, c.unNo || '', c.state, c.toxClass, c.conc || '',
     (c.instruments || []).map(getInstrumentName).join('、')
   ]);
   const csv = '\uFEFF' + [header, ...rows].map((r) => r.map((v) => `"${String(v ?? '').replaceAll('"', '""')}"`).join(',')).join('\n');
@@ -440,7 +531,7 @@ function exportSubstancesCsv() {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `技術小組毒化物物質清單_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `列管危險品與毒化物總表_${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
@@ -448,56 +539,162 @@ function exportSubstancesCsv() {
   showToast(`已匯出 ${list.length} 筆物質清單 CSV`);
 }
 
-// ===== 分頁 4：平面資料與清單 =====
-function renderFloorplanView() {
-  const zoneFactories = FACTORIES_DATA.filter((f) => f.zone === planZone);
-  document.getElementById('planTitle').textContent = `${planZone} — 平面圖資`;
-  document.getElementById('planFactoryCount').textContent = `${zoneFactories.length} 家`;
-  document.getElementById('btnZoneEarth').href = buildZoneEarthUrl(planZone);
+// ===== 分頁 4：ERG 擴散模擬與現場應變 =====
+function populateErgSelects() {
+  const fSel = document.getElementById('ergFactorySelect');
+  fSel.innerHTML = FACTORIES_DATA.map((f, i) =>
+    `<option value="${i}">${escapeHtml(f.zone)}｜${escapeHtml(f.name)}</option>`
+  ).join('');
 
-  const imgData = customFloorplans[planZone];
-  const removeBtn = document.getElementById('btnRemovePlan');
-  const canvas = document.getElementById('planCanvas');
+  const cSel = document.getElementById('ergChemSelect');
+  // 優先把 ERG 代表物質（氯、氨、氫氟酸、鹽酸、甲苯、硫酸、二硫化碳…）排到前面方便快選
+  const priorityOrder = ['氯', '無水氨', '氫氟酸', '鹽酸', '硫化氫', '二氧化硫', '硝酸', '硫酸', '氫氧化鈉', '苯', '甲苯', '二硫化碳', '丙酮'];
+  const sorted = [...ALL_SUBSTANCES].sort((a, b) => {
+    const ai = priorityOrder.findIndex((p) => a.name.includes(p));
+    const bi = priorityOrder.findIndex((p) => b.name.includes(p));
+    if (ai !== -1 && bi !== -1) return ai - bi;
+    if (ai !== -1) return -1;
+    if (bi !== -1) return 1;
+    return 0;
+  });
+  ergChemIdx = ALL_SUBSTANCES.indexOf(sorted[0]);
 
-  if (imgData) {
-    canvas.innerHTML = `<img src="${imgData}" alt="${escapeHtml(planZone)} 平面圖" />`;
-    removeBtn.classList.remove('hidden');
-  } else {
-    removeBtn.classList.add('hidden');
-    canvas.innerHTML = `
-      <div class="plan-empty">
-        <div style="font-size:38px; margin-bottom:8px;">🌍</div>
-        <p style="margin:0 0 12px;">
-          「<strong>${escapeHtml(planZone)}</strong>」尚未上傳本機平面圖。<br/>
-          可直接用 <strong>Google Earth</strong> 觀看該區衛星 3D 周遭環境，<br/>
-          或點上方「<strong>＋ 上傳平面圖</strong>」快取現場圖片離線使用。
-        </p>
-        <div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;">
-          <a href="${buildZoneEarthUrl(planZone)}" target="_blank" rel="noopener noreferrer" class="btn btn-earth btn-sm">🌍 開啟 Google Earth 視角</a>
-          <a href="${DRIVE_FOLDER_URL}" target="_blank" rel="noopener noreferrer" class="btn btn-sm">📂 雲端原始圖資</a>
-        </div>
-      </div>
-    `;
-  }
+  cSel.innerHTML = sorted.map((c) => {
+    const idx = ALL_SUBSTANCES.indexOf(c);
+    return `<option value="${idx}" ${idx === ergChemIdx ? 'selected' : ''}>[${c.category.slice(0, 3)}] ${escapeHtml(c.name)}</option>`;
+  }).join('');
+}
 
-  const listEl = document.getElementById('planFactoryList');
-  listEl.innerHTML = zoneFactories.map((f) => `
-    <div class="plan-factory-item">
-      <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px;">
-        <div style="font-weight:800; font-size:13.5px;">${escapeHtml(f.name)}</div>
-        <a href="${buildGoogleEarthUrl(f)}" target="_blank" rel="noopener noreferrer" class="btn btn-earth btn-sm">🌍 Earth</a>
-      </div>
-      <div style="font-size:12px; color:var(--text-muted); margin:4px 0 6px;">
-        📍 ${escapeHtml(f.address)}<br/>
-        👤 ${escapeHtml(f.manager || '-')} ｜ ☎️ ${escapeHtml(f.phone || '-')}
-      </div>
-      <div class="tag-row">
-        ${f.chemicals.map((ch) => `<button type="button" class="tag tag-chem-btn" data-jump-chem="${escapeHtml(ch)}">${escapeHtml(ch)}</button>`).join('')}
-      </div>
+function syncErgWindInputs() {
+  document.getElementById('ergWindDirInput').value = Math.round(ergWindDirDeg);
+  document.getElementById('ergWindDirLabel').textContent = `${Math.round(ergWindDirDeg)}°（${degToCompassZh(ergWindDirDeg)}）`;
+  document.getElementById('ergWindSpeedInput').value = ergWindSpeed;
+  document.getElementById('ergWindSpeedLabel').textContent = `${Number(ergWindSpeed).toFixed(1)} m/s`;
+}
+
+function polarToXY(cx, cy, r, deg) {
+  const rad = ((deg - 90) * Math.PI) / 180;
+  return { x: cx + r * Math.cos(rad), y: cy + r * Math.sin(rad) };
+}
+
+function buildSectorPath(cx, cy, r, startDeg, endDeg) {
+  const p1 = polarToXY(cx, cy, r, endDeg);
+  const p2 = polarToXY(cx, cy, r, startDeg);
+  const largeArc = Math.abs(endDeg - startDeg) <= 180 ? '0' : '1';
+  return `M ${cx} ${cy} L ${p1.x.toFixed(1)} ${p1.y.toFixed(1)} A ${r} ${r} 0 ${largeArc} 0 ${p2.x.toFixed(1)} ${p2.y.toFixed(1)} Z`;
+}
+
+function renderErgSimulation() {
+  const factory = FACTORIES_DATA[ergFactoryIdx] || FACTORIES_DATA[0];
+  const chem = ALL_SUBSTANCES[ergChemIdx] || ALL_SUBSTANCES[0];
+  const erg = getErgProfile(chem);
+
+  const isoM = ergSize === 'small' ? erg.smallIso : erg.largeIso;
+  const padM = ergSize === 'small'
+    ? (ergTime === 'day' ? erg.smallDay : erg.smallNight)
+    : (ergTime === 'day' ? erg.largeDay : erg.largeNight);
+
+  document.getElementById('ergGuideBadge').textContent = `ERG 指南 #${erg.guide}`;
+  document.getElementById('ergIsoValue').textContent = `${isoM.toLocaleString()} m`;
+  document.getElementById('ergPadValue').textContent = `${padM.toLocaleString()} m`;
+  document.getElementById('ergPadSub').textContent =
+    `${ergSize === 'small' ? '小量洩漏' : '大量洩漏'} · ${ergTime === 'day' ? '白天' : '夜間'}下風防護距離`;
+
+  // 擴散去向（風吹來方向 + 180°）
+  const blowToDeg = (Number(ergWindDirDeg) + 180) % 360;
+  const upwindDeg = Number(ergWindDirDeg) % 360;
+  const spreadDeg = ergWindSpeed >= 6 ? 34 : ergWindSpeed >= 3 ? 44 : 58;
+
+  const cx = 240;
+  const cy = 240;
+  const maxR = 175;
+  const isoR = Math.max(24, Math.min(82, (isoM / Math.max(padM, 1)) * maxR));
+  const sectorStart = blowToDeg - spreadDeg / 2;
+  const sectorEnd = blowToDeg + spreadDeg / 2;
+  const tip = polarToXY(cx, cy, maxR + 24, blowToDeg);
+  const arrowEnd = polarToXY(cx, cy, maxR - 12, blowToDeg);
+  const upwindPt = polarToXY(cx, cy, 130, upwindDeg);
+
+  document.getElementById('ergSvgWrap').innerHTML = `
+    <svg viewBox="0 0 480 480" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ERG 擴散模擬圖">
+      <defs>
+        <marker id="ergArrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M0 0 L10 5 L0 10 z" fill="#38bdf8"/>
+        </marker>
+      </defs>
+      <rect width="480" height="480" rx="14" fill="#0b1120"/>
+      <!-- 距離參考圓 -->
+      <circle cx="${cx}" cy="${cy}" r="${maxR}" fill="none" stroke="#334155" stroke-dasharray="4 6" stroke-width="1"/>
+      <circle cx="${cx}" cy="${cy}" r="${(maxR * 0.66).toFixed(1)}" fill="none" stroke="#1e293b" stroke-width="1"/>
+      <circle cx="${cx}" cy="${cy}" r="${(maxR * 0.33).toFixed(1)}" fill="none" stroke="#1e293b" stroke-width="1"/>
+      <!-- 十字座標 -->
+      <line x1="36" y1="${cy}" x2="444" y2="${cy}" stroke="#1e293b" stroke-width="1"/>
+      <line x1="${cx}" y1="36" x2="${cx}" y2="444" stroke="#1e293b" stroke-width="1"/>
+      <!-- 北東南西 -->
+      <text x="${cx}" y="26" fill="#38bdf8" font-size="13" font-weight="bold" text-anchor="middle">N 北</text>
+      <text x="${cx}" y="464" fill="#64748b" font-size="12" text-anchor="middle">S 南</text>
+      <text x="458" y="${cy + 4}" fill="#64748b" font-size="12" text-anchor="middle">E 東</text>
+      <text x="22" y="${cy + 4}" fill="#64748b" font-size="12" text-anchor="middle">W 西</text>
+
+      <!-- 下風處防護行動扇形（橘色） -->
+      <path d="${buildSectorPath(cx, cy, maxR, sectorStart, sectorEnd)}"
+            fill="rgba(245, 158, 11, 0.28)" stroke="#f59e0b" stroke-width="2.2"/>
+      <!-- 初期隔離區（紅色全向圓） -->
+      <circle cx="${cx}" cy="${cy}" r="${isoR.toFixed(1)}"
+              fill="rgba(239, 68, 68, 0.34)" stroke="#ef4444" stroke-width="2.5"/>
+
+      <!-- 風向箭頭（指示擴散方向） -->
+      <line x1="${cx}" y1="${cy}" x2="${arrowEnd.x.toFixed(1)}" y2="${arrowEnd.y.toFixed(1)}"
+            stroke="#38bdf8" stroke-width="3" marker-end="url(#ergArrow)"/>
+
+      <!-- 洩漏源中心 -->
+      <circle cx="${cx}" cy="${cy}" r="7" fill="#ef4444" stroke="#ffffff" stroke-width="2.2"/>
+
+      <!-- 上風集結建議點 -->
+      <g transform="translate(${upwindPt.x.toFixed(1)}, ${upwindPt.y.toFixed(1)})">
+        <rect x="-46" y="-12" width="92" height="22" rx="11" fill="rgba(16, 185, 129, 0.22)" stroke="#10b981" stroke-width="1.2"/>
+        <text y="3" fill="#6ee7b7" font-size="10.5" font-weight="bold" text-anchor="middle">上風集結建議</text>
+      </g>
+
+      <!-- 下風擴散距離標籤 -->
+      <g transform="translate(${Math.min(410, Math.max(70, tip.x)).toFixed(1)}, ${Math.min(450, Math.max(40, tip.y)).toFixed(1)})">
+        <rect x="-54" y="-13" width="108" height="24" rx="12" fill="rgba(15, 23, 42, 0.92)" stroke="#f59e0b" stroke-width="1.3"/>
+        <text y="3" fill="#fde68a" font-size="11" font-weight="bold" text-anchor="middle">疏散 ${padM.toLocaleString()} m</text>
+      </g>
+
+      <!-- 隔離距離文字 -->
+      <text x="${cx}" y="${cy + isoR + 15}" fill="#fecaca" font-size="11" font-weight="bold" text-anchor="middle">隔離 ${isoM} m</text>
+
+      <!-- 圖例 -->
+      <g transform="translate(18, 424)">
+        <rect width="12" height="12" rx="3" fill="rgba(239, 68, 68, 0.65)" stroke="#ef4444"/>
+        <text x="18" y="10" fill="#cbd5e1" font-size="11">初期隔離區</text>
+        <rect x="92" width="12" height="12" rx="3" fill="rgba(245, 158, 11, 0.6)" stroke="#f59e0b"/>
+        <text x="110" y="10" fill="#cbd5e1" font-size="11">下風防護／疏散區</text>
+      </g>
+    </svg>
+  `;
+
+  document.getElementById('ergShelterBody').innerHTML = `
+    <div><strong>目前模擬條件：</strong>${escapeHtml(chem.name)}｜吹向 <strong>${degToCompassZh(blowToDeg)}（${Math.round(blowToDeg)}°）</strong>｜風速 <strong>${Number(ergWindSpeed).toFixed(1)} m/s</strong>（擴散角約 ${spreadDeg}°）</div>
+    <div style="padding:9px 11px; border-left:3px solid var(--warning); background:rgba(245,158,11,0.12); border-radius:6px;">
+      <strong>判斷原則：</strong>${escapeHtml(erg.shelterNote)}
     </div>
-  `).join('');
+    <ul class="sop-list" style="font-size:12.5px;">
+      <li><strong>立即疏散（Evacuation）：</strong>位於紅色「初期隔離區（${isoM} m）」或近源強刺激區，立即向<strong>逆風／側風方向</strong>撤離。</li>
+      <li><strong>就地避難（Shelter-in-Place）：</strong>下風處距事故點較遠的室內民眾，若有毒氣雲快速接近，應立即<strong>進入室內、關閉門窗與冷氣空調、以濕毛巾封閉門縫</strong>並留意廣播通知。</li>
+      <li><strong>技術小組部署：</strong>指揮站與除污區一律設於<strong>上風處冷區</strong>（綠色標記方向）。</li>
+    </ul>
+  `;
 
-  bindChemJumpButtons(listEl);
+  // Google 地圖連動
+  if (factory) {
+    const mapQuery = [factory.address, factory.name].filter(Boolean).join(' ');
+    document.getElementById('ergMapTitle').textContent = `📍 ${factory.name}`;
+    document.getElementById('btnErgOpenMaps').href = buildGoogleMapsUrl(factory);
+    document.getElementById('ergMapWrap').innerHTML =
+      `<iframe loading="lazy" referrerpolicy="no-referrer-when-downgrade" src="${buildGoogleMapsEmbedUrl(mapQuery, ergMapType, 15)}"></iframe>`;
+  }
 }
 
 // ===== 化學品應變處置與 SDS 詳情視窗 =====
@@ -505,7 +702,7 @@ function openChemModal(chem) {
   if (!chem) return;
   const casClean = normalizeCasForLink(chem.casNo);
   const matchingFactories = getMatchingFactories(chem);
-  const sopSteps = buildEmergencySop(chem);
+  const erg = getErgProfile(chem);
 
   const ghsUrl = `https://ghs.osha.gov.tw/`;
   const pubchemUrl = casClean
@@ -514,8 +711,9 @@ function openChemModal(chem) {
   const moenvUrl = `https://www.cha.gov.tw/sp-toxi-1.html`;
 
   document.getElementById('chemModalKicker').innerHTML = `
-    <span class="badge badge-danger">第 ${escapeHtml(chem.toxClass || '-')} 類毒性化學物質</span>
-    <span class="tag tag-mono">列管 #${escapeHtml(chem.controlNo)}-${escapeHtml(chem.seq)}</span>
+    ${getSourceBadge(chem)}
+    <span class="tag tag-mono">${escapeHtml(chem.controlNo)}</span>
+    ${chem.unNo ? `<span class="tag tag-mono">${escapeHtml(chem.unNo)}</span>` : ''}
     ${chem.state ? `<span class="tag">${escapeHtml(chem.state)}</span>` : ''}
   `;
   document.getElementById('chemModalTitle').textContent = chem.name;
@@ -537,6 +735,18 @@ function openChemModal(chem) {
     </div>
 
     <div class="info-section">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:8px;">
+        <h3 style="margin:0;">🌬️ ERG 隔離與下風疏散參考（指南 #${erg.guide}）</h3>
+        <button type="button" class="btn btn-primary btn-sm" id="btnOpenErgFromChem">套用擴散模擬</button>
+      </div>
+      <div class="kv-grid">
+        <div class="kv-box"><div class="kv-label">小量｜隔離／晝／夜</div><div class="kv-value">${erg.smallIso}m / ${erg.smallDay}m / ${erg.smallNight}m</div></div>
+        <div class="kv-box"><div class="kv-label">大量｜隔離／晝／夜</div><div class="kv-value">${erg.largeIso}m / ${erg.largeDay}m / ${erg.largeNight}m</div></div>
+      </div>
+      <p style="margin:8px 0 0; font-size:12.5px; line-height:1.5;">${escapeHtml(erg.shelterNote)}</p>
+    </div>
+
+    <div class="info-section">
       <h3>🔬 技術小組可分析儀器</h3>
       <div class="tag-row">
         ${instTags || '<span class="tag">此物質尚未登錄快速分析儀器</span>'}
@@ -544,48 +754,50 @@ function openChemModal(chem) {
     </div>
 
     <div class="info-section">
-      <h3>🚨 事故發生建議應變處置重點</h3>
-      <ol class="sop-list">
-        ${sopSteps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}
-      </ol>
-    </div>
-
-    <div class="info-section">
       <h3>🧪 基本資料</h3>
       <div class="kv-grid">
         <div class="kv-box"><div class="kv-label">CAS No.</div><div class="kv-value" style="font-family:ui-monospace,monospace;">${escapeHtml(chem.casNo || '未提供')}</div></div>
         <div class="kv-box"><div class="kv-label">物質型態</div><div class="kv-value">${escapeHtml(chem.state || '未提供')}</div></div>
-        <div class="kv-box"><div class="kv-label">管制濃度 (%)</div><div class="kv-value">${escapeHtml(chem.conc || '-')}</div></div>
-        <div class="kv-box"><div class="kv-label">大量運作基準 (kg)</div><div class="kv-value">${escapeHtml(chem.bulkQty || '-')}</div></div>
+        <div class="kv-box"><div class="kv-label">毒性／法規分類</div><div class="kv-value">${escapeHtml(chem.toxClass || '-')}</div></div>
+        <div class="kv-box"><div class="kv-label">管制濃度／管制量</div><div class="kv-value">${escapeHtml(chem.conc || '-')}</div></div>
         <div class="kv-box" style="grid-column:1 / -1;"><div class="kv-label">外觀描述</div><div class="kv-value">${escapeHtml(chem.appearance || '未提供')}</div></div>
       </div>
     </div>
 
+    ${matchingFactories.length > 0 ? `
     <div class="info-section">
       <h3>🏭 轄區運作廠家（${matchingFactories.length} 家）</h3>
-      ${matchingFactories.length === 0
-        ? '<p style="margin:0;font-size:13px;color:var(--text-muted);">轄區清單中暫無完全相符的運作廠家。</p>'
-        : `<div style="display:flex;flex-direction:column;gap:8px;">
-            ${matchingFactories.slice(0, 15).map((f) => {
-              const cleanPhone = String(f.phone || '').split('#')[0].replace(/[^0-9+]/g, '');
-              return `
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;background:var(--surface);border:1px solid var(--border);border-radius:8px;">
-                  <div style="font-size:12.5px;">
-                    <strong>${escapeHtml(f.name)}</strong>
-                    <div style="color:var(--text-muted);font-size:11.5px;">${escapeHtml(f.zone)} · ${escapeHtml(f.manager || '')} ${escapeHtml(f.phone || '')}</div>
-                  </div>
-                  <div style="display:flex;gap:6px;">
-                    ${cleanPhone ? `<a href="tel:${cleanPhone}" class="btn btn-sm">📞 撥號</a>` : ''}
-                    <a href="${buildGoogleEarthUrl(f)}" target="_blank" rel="noopener noreferrer" class="btn btn-earth btn-sm">🌍 Earth</a>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-            ${matchingFactories.length > 15 ? `<div style="font-size:12px;color:var(--text-muted);">尚有 ${matchingFactories.length - 15} 家，請至「廠家基本資料」搜尋。</div>` : ''}
-          </div>`
-      }
-    </div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        ${matchingFactories.slice(0, 12).map((f) => {
+          const cleanPhone = String(f.phone || '').split('#')[0].replace(/[^0-9+]/g, '');
+          return `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 10px;background:var(--surface);border:1px solid var(--border);border-radius:8px;">
+              <div style="font-size:12.5px;">
+                <strong>${escapeHtml(f.name)}</strong>
+                <div style="color:var(--text-muted);font-size:11.5px;">${escapeHtml(f.zone)} · ${escapeHtml(f.manager || '')} ${escapeHtml(f.phone || '')}</div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                ${cleanPhone ? `<a href="tel:${cleanPhone}" class="btn btn-sm">📞 撥號</a>` : ''}
+                <a href="${buildGoogleMapsUrl(f)}" target="_blank" rel="noopener noreferrer" class="btn btn-maps btn-sm">📍 地圖</a>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    </div>` : ''}
   `;
+
+  document.getElementById('btnOpenErgFromChem').addEventListener('click', () => {
+    const idx = ALL_SUBSTANCES.indexOf(chem);
+    if (idx !== -1) {
+      ergChemIdx = idx;
+      document.getElementById('ergChemSelect').value = String(idx);
+    }
+    document.getElementById('chemModal').classList.remove('is-open');
+    renderErgSimulation();
+    switchTab('erg');
+    showToast(`已載入「${chem.name}」ERG 擴散模擬`);
+  });
 
   document.getElementById('chemModal').classList.add('is-open');
 }
@@ -595,14 +807,13 @@ function bindChemJumpButtons(root) {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       const targetName = btn.dataset.jumpChem.trim();
-      const found = TOXICS_DATA.find((c) => c.name === targetName)
-        || TOXICS_DATA.find((c) => c.name.includes(targetName) || targetName.includes(c.name));
+      const found = findSubstanceByName(targetName);
       if (found) {
         openChemModal(found);
       } else {
         openChemModal({
-          controlNo: '-', seq: '-', name: targetName,
-          enName: '（來自廠家運作清單）',
+          source: 'env', category: '廠家運作清單', controlNo: '-', seq: '-',
+          name: targetName, enName: '（來自廠家清單）',
           state: '請依 SDS 確認', appearance: '請依現場容器標示與 SDS 確認',
           casNo: '', conc: '-', bulkQty: '-', toxClass: '-', instruments: []
         });
@@ -653,44 +864,66 @@ function bindEvents() {
     subSearch = e.target.value;
     renderSubstancesTable();
   });
-  document.getElementById('subClassFilter').addEventListener('change', (e) => {
-    subClassFilter = e.target.value;
-    renderSubstancesTable();
-  });
   document.getElementById('btnExportSubCsv').addEventListener('click', exportSubstancesCsv);
 
-  document.getElementById('planZoneSelect').addEventListener('change', (e) => {
-    planZone = e.target.value;
-    renderFloorplanView();
-    refreshWeather({ targetZone: planZone });
+  // ERG 控制綁定
+  document.getElementById('ergFactorySelect').addEventListener('change', (e) => {
+    ergFactoryIdx = Number(e.target.value);
+    const factory = FACTORIES_DATA[ergFactoryIdx];
+    if (factory && ZONE_COORDS[factory.zone]) {
+      refreshWeather({ targetZone: factory.zone });
+    }
+    renderErgSimulation();
   });
-  document.getElementById('uploadPlanInput').addEventListener('change', (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      customFloorplans[planZone] = reader.result;
-      if (saveFloorplans(customFloorplans)) {
-        renderFloorplanView();
-        showToast(`已儲存「${planZone}」平面圖`);
-      }
-    };
-    reader.readAsDataURL(file);
+  document.getElementById('ergChemSelect').addEventListener('change', (e) => {
+    ergChemIdx = Number(e.target.value);
+    renderErgSimulation();
   });
-  document.getElementById('btnRemovePlan').addEventListener('click', () => {
-    delete customFloorplans[planZone];
-    saveFloorplans(customFloorplans);
-    renderFloorplanView();
-    showToast('已移除平面圖圖片');
+  document.getElementById('ergSizeSelect').addEventListener('change', (e) => {
+    ergSize = e.target.value;
+    renderErgSimulation();
+  });
+  document.getElementById('ergTimeSelect').addEventListener('change', (e) => {
+    ergTime = e.target.value;
+    renderErgSimulation();
+  });
+  document.getElementById('ergWindDirInput').addEventListener('input', (e) => {
+    ergWindDirDeg = Number(e.target.value);
+    document.getElementById('ergWindDirLabel').textContent = `${ergWindDirDeg}°（${degToCompassZh(ergWindDirDeg)}）`;
+    renderErgSimulation();
+  });
+  document.getElementById('ergWindSpeedInput').addEventListener('input', (e) => {
+    ergWindSpeed = Number(e.target.value);
+    document.getElementById('ergWindSpeedLabel').textContent = `${ergWindSpeed.toFixed(1)} m/s`;
+    renderErgSimulation();
+  });
+  document.getElementById('btnSyncLiveWind').addEventListener('click', () => {
+    ergWindDirDeg = latestLiveWeather.windDirDeg;
+    ergWindSpeed = latestLiveWeather.windSpeed;
+    syncErgWindInputs();
+    renderErgSimulation();
+    showToast('已套用最新即時風速與風向');
+  });
+  document.getElementById('btnErgMapMode').addEventListener('click', (e) => {
+    ergMapType = ergMapType === 'm' ? 'k' : 'm';
+    e.target.textContent = ergMapType === 'k' ? '🗺️ 街道圖' : '🛰️ 衛星圖';
+    renderErgSimulation();
   });
 
-  const modal = document.getElementById('chemModal');
-  document.getElementById('btnCloseChemModal').addEventListener('click', () => modal.classList.remove('is-open'));
-  modal.addEventListener('click', (e) => {
-    if (e.target === modal) modal.classList.remove('is-open');
-  });
+  // Modal 關閉
+  const chemModal = document.getElementById('chemModal');
+  document.getElementById('btnCloseChemModal').addEventListener('click', () => chemModal.classList.remove('is-open'));
+  chemModal.addEventListener('click', (e) => { if (e.target === chemModal) chemModal.classList.remove('is-open'); });
+
+  const factoryModal = document.getElementById('factoryModal');
+  document.getElementById('btnCloseFactoryModal').addEventListener('click', () => factoryModal.classList.remove('is-open'));
+  factoryModal.addEventListener('click', (e) => { if (e.target === factoryModal) factoryModal.classList.remove('is-open'); });
+
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') modal.classList.remove('is-open');
+    if (e.key === 'Escape') {
+      chemModal.classList.remove('is-open');
+      factoryModal.classList.remove('is-open');
+    }
   });
 
   // 通行密碼鎖

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hazmat-dispatch-v3';
+const CACHE_NAME = 'hazmat-dispatch-v4';
 const ASSETS = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ const ASSETS = [
   './icons/icon.svg',
   './css/styles.css',
   './js/real-data.js',
+  './js/extra-data.js',
   './js/weather.js',
   './js/app.js'
 ];
@@ -27,7 +28,6 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  // 外部氣象 API 不快取，保持即時更新
   if (url.origin !== location.origin) return;
   event.respondWith(
     caches.match(event.request).then((cached) => {

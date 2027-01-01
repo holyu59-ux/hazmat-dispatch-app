@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0f172a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <title>技術小組出勤快查 App｜儀器・化學品・廠家・平面資料</title>
+  <title>技術小組出勤快查 App｜儀器・廠家・物質清單・ERG 擴散模擬</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="stylesheet" href="./css/styles.css" />
@@ -18,7 +18,7 @@
         <img src="./icons/icon.svg" alt="圖示" class="brand-logo" />
         <div>
           <h1 class="brand-title">技術小組出勤快查</h1>
-          <p class="brand-sub" id="statusSubtitle">9 大儀器 · 347 筆毒化物 · 294 家廠家</p>
+          <p class="brand-sub" id="statusSubtitle">9 大儀器 · 395 筆列管物質 · 294 家廠家</p>
         </div>
       </div>
 
@@ -31,7 +31,7 @@
       </div>
     </header>
 
-    <!-- 即時氣象狀態條（風速、風向、天氣狀況、最近測站／工業區連動） -->
+    <!-- 即時氣象狀態條（風速、風向、天氣狀況） -->
     <section class="weather-bar" id="weatherBar" aria-label="即時氣象資訊">
       <div class="weather-main">
         <span class="weather-icon" id="wxIcon">🌡️</span>
@@ -65,8 +65,8 @@
     <nav class="nav-tabs" role="tablist" aria-label="主要功能">
       <button type="button" class="nav-tab is-active" data-tab="instruments">🔬 儀器與化學品</button>
       <button type="button" class="nav-tab" data-tab="factories">🏭 廠家基本資料</button>
-      <button type="button" class="nav-tab" data-tab="substances">📋 物質清單</button>
-      <button type="button" class="nav-tab" data-tab="floorplans">🗺️ 平面資料與清單</button>
+      <button type="button" class="nav-tab" data-tab="substances">📋 物質清單（毒／職／消）</button>
+      <button type="button" class="nav-tab" data-tab="erg">🌬️ ERG 擴散模擬與應變</button>
     </nav>
 
     <!-- 主內容區 -->
@@ -90,33 +90,28 @@
         <div class="card-grid" id="instChemGrid"></div>
       </section>
 
-      <!-- 分頁 2：廠家基本資料 -->
+      <!-- 分頁 2：廠家基本資料（點選看毒化物＋Google 地圖） -->
       <section class="tab-panel" id="panel-factories">
         <div class="toolbar-box">
           <div class="search-row">
             <select id="factoryZoneSelect" class="filter-select" aria-label="選擇工業區"></select>
             <input type="search" id="factorySearchInput" class="search-input" placeholder="搜尋廠家名稱、地址、負責人、電話或運作毒化物..." />
           </div>
+          <div class="hint-line">💡 點選任一<strong>廠家卡片</strong>即可檢視完整毒化物清單與內嵌 <strong>Google 地圖</strong>。</div>
         </div>
 
         <div class="result-meta" id="factoryResultMeta"></div>
         <div class="card-grid factory-grid" id="factoryGrid"></div>
       </section>
 
-      <!-- 分頁 3：物質清單總表 -->
+      <!-- 分頁 3：三合一物質清單總表（環境部毒化物＋職安署＋消防署） -->
       <section class="tab-panel" id="panel-substances">
         <div class="toolbar-box">
           <div class="search-row">
-            <input type="search" id="subSearchInput" class="search-input" placeholder="快速篩選列管編號、中文名、CAS No. 或毒性分類..." />
-            <select id="subClassFilter" class="filter-select" aria-label="毒性分類">
-              <option value="all">全部分類</option>
-              <option value="1">第 1 類</option>
-              <option value="2">第 2 類</option>
-              <option value="3">第 3 類</option>
-              <option value="4">第 4 類</option>
-            </select>
+            <input type="search" id="subSearchInput" class="search-input" placeholder="搜尋編號、中文名、英文名、CAS No. 或法規類別..." />
             <button type="button" id="btnExportSubCsv" class="btn btn-primary btn-sm">匯出 CSV</button>
           </div>
+          <div class="instrument-pills" id="subSourcePills"></div>
         </div>
 
         <div class="result-meta" id="subResultMeta"></div>
@@ -124,11 +119,11 @@
           <table class="data-table">
             <thead>
               <tr>
-                <th>列管編號</th>
+                <th>來源法規</th>
+                <th>編號</th>
                 <th>中文名稱</th>
                 <th>CAS No.</th>
-                <th>型態</th>
-                <th>毒性分類</th>
+                <th>型態／管制</th>
                 <th>可分析儀器</th>
                 <th>操作</th>
               </tr>
@@ -138,39 +133,89 @@
         </div>
       </section>
 
-      <!-- 分頁 4：平面資料與清單 -->
-      <section class="tab-panel" id="panel-floorplans">
+      <!-- 分頁 4：ERG 擴散模擬與現場應變 -->
+      <section class="tab-panel" id="panel-erg">
         <div class="toolbar-box">
-          <div class="search-row">
-            <select id="planZoneSelect" class="filter-select" aria-label="選擇轄區工業區"></select>
-            <a id="btnZoneEarth" href="https://earth.google.com/web/" target="_blank" rel="noopener noreferrer" class="btn btn-sm">
-              🌍 Google Earth 看此區
-            </a>
-            <label class="btn btn-primary btn-sm" style="cursor:pointer;">
-              ＋ 上傳平面圖
-              <input type="file" id="uploadPlanInput" accept="image/*" hidden />
+          <div class="erg-controls-grid">
+            <label class="field-label">
+              事故廠家（連動 Google 地圖）
+              <select id="ergFactorySelect" class="filter-select"></select>
             </label>
-            <a href="https://drive.google.com/drive/folders/1_HpUW9uRmc41Bp9_byC_Gk_fnKN_gT_L" target="_blank" rel="noopener noreferrer" class="btn btn-sm">
-              📂 雲端圖資
-            </a>
+            <label class="field-label">
+              外洩化學品（自動套用 ERG 距離）
+              <select id="ergChemSelect" class="filter-select"></select>
+            </label>
+            <label class="field-label">
+              洩漏規模
+              <select id="ergSizeSelect" class="filter-select">
+                <option value="small">小量洩漏（Small Spill）</option>
+                <option value="large">大量洩漏（Large Spill）</option>
+              </select>
+            </label>
+            <label class="field-label">
+              時段條件
+              <select id="ergTimeSelect" class="filter-select">
+                <option value="day">白天（日照擴散）</option>
+                <option value="night">夜間（逆溫擴散較遠）</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="erg-wind-row">
+            <label class="slider-label">
+              風向（吹來方向）：<strong id="ergWindDirLabel">45°（東北風）</strong>
+              <input type="range" id="ergWindDirInput" min="0" max="359" value="45" />
+            </label>
+            <label class="slider-label">
+              風速：<strong id="ergWindSpeedLabel">3.0 m/s</strong>
+              <input type="range" id="ergWindSpeedInput" min="0.5" max="15" step="0.1" value="3.0" />
+            </label>
+            <button type="button" id="btnSyncLiveWind" class="btn btn-primary btn-sm">🔄 套用即時氣象</button>
           </div>
         </div>
 
-        <div class="plan-layout">
-          <div class="plan-viewer-card">
+        <div class="erg-layout">
+          <!-- 左：ERG 擴散模擬扇形圖 -->
+          <div class="erg-card">
             <div class="plan-card-header">
-              <strong id="planTitle">平面圖檢視</strong>
-              <button type="button" id="btnRemovePlan" class="btn btn-danger btn-sm hidden">移除此區圖片</button>
+              <strong>🌬️ ERG 擴散模擬與警戒圈</strong>
+              <span class="badge" id="ergGuideBadge">指南編號 --</span>
             </div>
-            <div class="plan-canvas" id="planCanvas"></div>
+            <div class="erg-svg-wrap" id="ergSvgWrap"></div>
           </div>
 
-          <div class="plan-list-card">
-            <div class="plan-card-header">
-              <strong>該區毒化物運作廠家與物質清單</strong>
-              <span class="badge" id="planFactoryCount">0 家</span>
+          <!-- 右：疏散距離與就地避難判讀 -->
+          <div class="erg-side-stack">
+            <div class="erg-metrics-grid">
+              <div class="metric-card metric-hot">
+                <div class="metric-label">初期隔離距離（全向）</div>
+                <div class="metric-value" id="ergIsoValue">-- m</div>
+                <div class="metric-sub">紅色警戒區・嚴禁非防護人員進入</div>
+              </div>
+              <div class="metric-card metric-warn">
+                <div class="metric-label">下風處防護／疏散距離</div>
+                <div class="metric-value" id="ergPadValue">-- m</div>
+                <div class="metric-sub" id="ergPadSub">橘色扇形區・依風吹向動態調整</div>
+              </div>
             </div>
-            <div class="plan-factory-list" id="planFactoryList"></div>
+
+            <div class="erg-card">
+              <div class="plan-card-header">
+                <strong>🏠 疏散 vs. 就地避難（Shelter-in-Place）指引</strong>
+              </div>
+              <div class="erg-shelter-body" id="ergShelterBody"></div>
+            </div>
+
+            <div class="erg-card">
+              <div class="plan-card-header">
+                <strong id="ergMapTitle">📍 廠家周遭 Google 地圖</strong>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="btn btn-sm" id="btnErgMapMode">🛰️ 衛星圖</button>
+                  <a id="btnErgOpenMaps" href="https://maps.google.com" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">開啟導航</a>
+                </div>
+              </div>
+              <div class="gmap-frame-wrap" id="ergMapWrap"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -181,7 +226,7 @@
       <button type="button" class="mobile-tab is-active" data-tab="instruments"><span>🔬</span><span>儀器</span></button>
       <button type="button" class="mobile-tab" data-tab="factories"><span>🏭</span><span>廠家</span></button>
       <button type="button" class="mobile-tab" data-tab="substances"><span>📋</span><span>清單</span></button>
-      <button type="button" class="mobile-tab" data-tab="floorplans"><span>🗺️</span><span>平面圖</span></button>
+      <button type="button" class="mobile-tab" data-tab="erg"><span>🌬️</span><span>ERG</span></button>
     </nav>
   </div>
 
@@ -197,6 +242,21 @@
         <button type="button" class="btn btn-sm" id="btnCloseChemModal">✕ 關閉</button>
       </div>
       <div class="modal-body" id="chemModalBody"></div>
+    </div>
+  </div>
+
+  <!-- 廠家詳情與 Google 地圖 Modal -->
+  <div class="modal-backdrop" id="factoryModal">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <div class="modal-kicker" id="factoryModalKicker"></div>
+          <h2 class="modal-title" id="factoryModalTitle"></h2>
+          <div class="modal-subtitle" id="factoryModalAddr"></div>
+        </div>
+        <button type="button" class="btn btn-sm" id="btnCloseFactoryModal">✕ 關閉</button>
+      </div>
+      <div class="modal-body" id="factoryModalBody"></div>
     </div>
   </div>
 
